@@ -64,3 +64,11 @@
 - `src/utils/registerUtilsSupport.js` 的 `neonaic:webfetch` 已正常实现（走 `neonaicNetwork.fetch` + `NeonaicUriMeta.resolve`，不是当年那个 `new URL(address)` 半成品）；`entry.js` 的 `checkPermissionFromContext(this)` 只传 1 个参数，`systemLine` 永远为空；`NeonaicUriMeta.js:184` 的 `{@link resolveUri}` 悬空。
 - `NeonaicTable.toCsv()` 仍未按 RFC4180 转义（只转义 `|`）。
 - Joyous Java 侧需按 `PROTOCOL.md` 实现 UDS 才能真联调。
+
+## Joyous v3（`extensions/joyous3/`，第一期已落地）
+- **定位**：MC 聊天的**规范平台**，照抄 qqbot。平台只管 UDS 传输 + `chat.publish`/`chat.toMc` 翻译；命令、AI、权限、事件回内核。v2 的 `ai.request`/`command.execute`/`identity.*` 已删。
+- **多实例**：`secret.json.platforms[]` 每个 `type:"joyous"` 各一实例；UDS 端点按 profile 派生。类内**禁止模块级连接状态**。命令/AI 工具用 `joyous3` 命名空间，避免与 v2 冲突。
+- **分派**：@BotName/@BotSubName → `resolveReply({dispatchEvent:false})`；否则前缀命令 → 手动解析执行（失败静默）；否则不做。⚠️ 不能用 `resolveReply({AI:false})` 当命令分支（会回兜底文案刷屏）。
+- **身份**：`jUSR#uuid@profile` / `jGRP#channel@profile`；名录 `persist:false, overwrite:false`。不做跨身份绑定。
+- **握手**：`v >= protoMin(≥3)` + 必须申报 `capabilities:["chat.publish"]`，按实例配置校验。
+- **未做**：chatsync（下一期；需把 qqbot 的 `pm` 事件广播挪到入口无条件执行）。
