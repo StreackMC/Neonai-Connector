@@ -1,0 +1,695 @@
+/**
+ * protocol/session.js — 传输无关的桥接会话（握手 / 请求应答 / 事件 / 心跳）
+ *
+ * 本模块**只管协议语义**：握手状态机、请求与应答按 id 关联、事件派发、心跳探活。
+ * 它完全不知道底层是 UDS 还是别的什么——与传输层只有两个回调：
+ *   - `write(text)`   把一整帧写出去（半帧由传输层自己拼）
+ *   - `teardown(why)` 要求关闭底层连接（重连是传输层的事）
+ *
+ * 与 v2 的差异：握手校验改成**按实例配置**——最低版本与「对端必须具备的能力」
+ * 都来自 profile，而不是模块级常量。否则一个进程里的多个 MC 服务器 profile
+ * 就没法各自约定不同的版本下限。
+ */
+
+import {
+  NeonaicIllegalArgumentError,
+  NeonaicIllegalStateError,
+  NeonaicProtocolError,
+} from '#src/utils/NeonaicNewableError.js';
+import { Joyous3Newable } from '../utils.js';
+import { Joyous3FrameCodec } from './codec.js';
+import { joyous3Constants as C } from './constants.js';
+
+/**
+ * 桥接会话的可观测事件。
+ * @typedef {'state'|'ready'|'closed'|'error'|'frame'|'event'} BridgeEvent
+ */
+
+/**
+ * 对端信息（握手后填充）。
+ * @typedef {object} PeerInfo
+ * @property {string} role
+ * @property {string} name
+ * @property {string} subname
+ * @property {string} version
+ * @property {string} protocol
+ * @property {number} v
+ * @property {string[]} capabilities
+ * @property {string} session
+ * @property {number} timestamp
+ */
+
+/** 默认空日志器：让本模块可以在没有内核的环境中独立跑测试 */
+const NULL_LOG = Object.freeze({
+  debug() { }, info() { }, warn() { }, error() { },
+});
+
+export class Joyous3Session extends Joyous3Newable {
+  static type = '<BRIDGE>';
+
+  /** @type {(text: string) => void} */
+  #write;
+  /** @type {(why: string) => void} */
+  #teardown;
+  /** @type {ReturnType<typeof Object.freeze>} */
+  #log;
+  /** @type {Joyous3FrameCodec} */
+  #codec;
+  /** @type {string} */
+  #mode;
+  /** @type {object} */
+  #self;
+  /** @type {number} */
+  #minVersion;
+  /** @type {string[]} */
+  #requiredCapabilities;
+  /** @type {Map<string, (payload: object) => any>} */
+  #methods = new Map();
+  /** @type {Map<string, Set<Function>>} */
+  #listeners = new Map();
+  /** @type {Map<string, { resolve: Function, reject: Function, timer: any, method: string }>} */
+  #pending = new Map();
+  /** @type {Map<string, any>} */
+  #timeouts;
+  /** @type {string} */
+  #state = C.CHANNEL_STATES.IDLE;
+  /** @type {PeerInfo|null} */
+  #peer = null;
+  /** @type {string} */
+  #sessionId;
+  /** @type {any} */
+  #handshakeTimer = null;
+  /** @type {any} */
+  #heartbeatTimer = null;
+  /** @type {number} */
+  #seq = 0;
+
+  /**
+   * @param {object} options
+   * @param {(text: string) => void} options.write
+   * @param {(why: string) => void} [options.teardown]
+   * @param {string} [options.mode=C.HANDSHAKE_MODES.RESPONDER]
+   * @param {object} options.self `{ name, subname?, version, capabilities? }`
+   * @param {number} [options.minVersion=C.PROTOCOL_MIN_VERSION]
+   * @param {string[]} [options.requiredCapabilities=C.REQUIRED_PEER_CAPABILITIES]
+   * @param {object} [options.timeouts]
+   * @param {object} [options.log]
+   * @param {number} [options.maxFrameBytes]
+   */
+  constructor(options = {}) {
+    super();
+    const {
+      write, teardown, mode = C.HANDSHAKE_MODES.RESPONDER,
+      self, minVersion = C.PROTOCOL_MIN_VERSION,
+      requiredCapabilities = [...C.REQUIRED_PEER_CAPABILITIES],
+      timeouts, log, maxFrameBytes,
+    } = options;
+
+    if (typeof write !== 'function') {
+      throw new NeonaicIllegalArgumentError('桥接会话必须提供 write 回调');
+    }
+    if (!self || typeof self !== 'object') {
+      throw new NeonaicIllegalArgumentError('桥接会话必须提供 self 自述信息');
+    }
+    if (mode !== C.HANDSHAKE_MODES.RESPONDER && mode !== C.HANDSHAKE_MODES.INITIATOR) {
+      throw new NeonaicIllegalArgumentError(`未知的握手次序：${mode}`);
+    }
+    if (!Number.isFinite(minVersion) || minVersion < C.PROTOCOL_MIN_VERSION) {
+      throw new NeonaicIllegalArgumentError(
+        `握手最低版本不得低于 ${C.PROTOCOL_MIN_VERSION}（收到 ${minVersion}）`,
+      );
+    }
+
+    this.#write = write;
+    this.#teardown = typeof teardown === 'function' ? teardown : () => { };
+    this.#mode = mode;
+    this.#self = {
+      name: String(self.name ?? 'neonai'),
+      subname: String(self.subname ?? ''),
+      version: String(self.version ?? '0.0.0'),
+      capabilities: Array.isArray(self.capabilities) ? [...self.capabilities] : [],
+    };
+    this.#minVersion = minVersion;
+    this.#requiredCapabilities = Array.isArray(requiredCapabilities)
+      ? requiredCapabilities.map(String)
+      : [];
+    this.#timeouts = { ...C.DEFAULT_TIMEOUTS, ...(timeouts ?? {}) };
+    this.#log = log ?? NULL_LOG;
+    this.#codec = new Joyous3FrameCodec(maxFrameBytes);
+    this.#sessionId = `na-${this.INSTANCE_ID.toString(36)}`;
+  }
+
+  // ---- 只读视图 ----
+
+  /** @returns {string} */
+  get state() { return this.#state; }
+  /** @returns {boolean} */
+  get ready() { return this.#state === C.CHANNEL_STATES.READY; }
+  /** @returns {PeerInfo|null} */
+  get peer() { return this.#peer; }
+  /** @returns {string} */
+  get sessionId() { return this.#sessionId; }
+  /** 尚未应答的请求数 @returns {number} */
+  get inflight() { return this.#pending.size; }
+
+  // ---- 业务方法注册 ----
+
+  /**
+   * @param {string} method
+   * @param {(payload: object, frame: object) => any} handler
+   * @returns {this}
+   */
+  registerMethod(method, handler) {
+    if (!method || typeof handler !== 'function') {
+      throw new NeonaicIllegalArgumentError('注册方法时需要合法的方法名与处理器');
+    }
+    if (this.#state !== C.CHANNEL_STATES.IDLE) {
+      throw new NeonaicIllegalStateError('会话已启动，不能再注册方法');
+    }
+    this.#methods.set(method, handler);
+    return this;
+  }
+
+  // ---- 事件 ----
+
+  /**
+   * @param {BridgeEvent} event
+   * @param {Function} handler
+   * @returns {() => void}
+   */
+  on(event, handler) {
+    if (typeof handler !== 'function') throw new NeonaicIllegalArgumentError('事件处理器必须是函数');
+    if (!this.#listeners.has(event)) this.#listeners.set(event, new Set());
+    this.#listeners.get(event).add(handler);
+    return () => this.off(event, handler);
+  }
+
+  /** @param {BridgeEvent} event @param {Function} handler */
+  off(event, handler) { this.#listeners.get(event)?.delete(handler); }
+
+  // ---- 生命周期（由传输层驱动）----
+
+  /** 底层连接已建立，开始握手。 */
+  beginHandshake() {
+    if (this.#state !== C.CHANNEL_STATES.IDLE) return;
+    this.#setState(C.CHANNEL_STATES.CONNECTING);
+    this.#setState(C.CHANNEL_STATES.HANDSHAKING);
+
+    const limit = Number(this.#timeouts.HANDSHAKE);
+    if (limit > 0) {
+      this.#handshakeTimer = setTimeout(() => this.#failHandshake(
+        C.ERROR_CODES.HANDSHAKE_TIMEOUT,
+        `${limit}ms 内未完成握手`,
+      ), limit);
+      this.#handshakeTimer.unref?.();
+    }
+
+    if (this.#mode === C.HANDSHAKE_MODES.INITIATOR) {
+      this.#send(selfFrame(C.FRAME_TYPES.HELLO, this.#self, this.#sessionId));
+    } else {
+      this.#log.debug?.(`[joyous3/bridge] 以被动端姿态等待对端 hello（会话 ${this.#sessionId}）`);
+    }
+  }
+
+  /** @param {string} chunk */
+  acceptChunk(chunk) {
+    if (this.#state === C.CHANNEL_STATES.CLOSED) return;
+
+    let result;
+    try {
+      result = this.#codec.push(chunk);
+    } catch (e) {
+      this.#emit('error', e);
+      this.#teardown(`分帧失败：${e?.message ?? e}`);
+      return;
+    }
+
+    for (const item of result.bad) {
+      const err = new NeonaicProtocolError(`收到无法解析的帧：${item.error}`);
+      err.code = C.ERROR_CODES.BAD_FRAME;
+      this.#log.warn?.(`[joyous3/bridge] ${err.message}｜原文：${item.raw}`);
+      this.#emit('error', err);
+    }
+
+    for (const frame of result.frames) {
+      this.#emit('frame', frame);
+      try {
+        this.#dispatchFrame(frame);
+      } catch (e) {
+        this.#log.error?.(`[joyous3/bridge] 处理帧 ${frame?.type} 时出错：${e?.message ?? e}`);
+        this.#emit('error', e);
+      }
+    }
+  }
+
+  /**
+   * @param {string} [reason]
+   * @param {Error|null} [error]
+   */
+  transportClosed(reason = '底层连接已关闭', error = null) {
+    if (this.#state === C.CHANNEL_STATES.CLOSED) return;
+    const wasReady = this.#state === C.CHANNEL_STATES.READY;
+    this.#cleanupTimers();
+    this.#rejectAll(new NeonaicProtocolError(`通道关闭：${reason}`, error));
+    this.#setState(C.CHANNEL_STATES.CLOSED);
+    this.#emit('closed', { reason, error, wasReady });
+  }
+
+  /** @param {string} [reason] */
+  close(reason = '本端主动关闭') {
+    if (this.#state === C.CHANNEL_STATES.CLOSED) return;
+    this.transportClosed(reason, null);
+    this.#teardown(reason);
+  }
+
+  // ---- 发送 ----
+
+  /**
+   * @param {string} method
+   * @param {object} [payload]
+   * @param {number} [timeoutMs]
+   * @returns {Promise<object>}
+   */
+  request(method, payload = {}, timeoutMs) {
+    if (!this.ready) {
+      throw new NeonaicIllegalStateError(`通道尚未就绪（当前状态：${this.#state}），无法发送请求 ${method}`);
+    }
+    const id = this.#nextId();
+    const frame = {
+      v: C.PROTOCOL_VERSION,
+      type: C.FRAME_TYPES.REQUEST,
+      id,
+      ts: Date.now(),
+      method,
+      payload,
+    };
+
+    const limit = Number(timeoutMs ?? this.#timeouts.REQUEST);
+    return new Promise((resolve, reject) => {
+      const timer = limit > 0 ? setTimeout(() => {
+        this.#pending.delete(id);
+        const err = new NeonaicProtocolError(`请求 ${method}（id=${id}）在 ${limit}ms 内未收到应答`);
+        err.code = C.ERROR_CODES.TIMEOUT;
+        reject(err);
+      }, limit) : null;
+      timer?.unref?.();
+
+      this.#pending.set(id, { resolve, reject, timer, method });
+      if (!this.#send(frame)) {
+        this.#settle(id, (slot) => slot.reject(
+          new NeonaicProtocolError(`请求 ${method}（id=${id}）未能送出：通道已关闭或编码失败`),
+        ));
+      }
+    });
+  }
+
+  /**
+   * 发送单向事件帧（不等待应答）。
+   * @param {string} name
+   * @param {object} [payload]
+   * @returns {boolean}
+   */
+  notify(name, payload = {}) {
+    if (!this.ready) return false;
+    return this.#send({
+      v: C.PROTOCOL_VERSION,
+      type: C.FRAME_TYPES.EVENT,
+      id: this.#nextId(),
+      ts: Date.now(),
+      method: name,
+      payload,
+    });
+  }
+
+  // ---- 内部：帧分发 ----
+
+  /** @param {object} frame */
+  #dispatchFrame(frame) {
+    const type = frame?.type;
+
+    switch (type) {
+      case C.FRAME_TYPES.HELLO:
+        this.#onHandshakeFrame(C.FRAME_TYPES.HELLO, frame);
+        return;
+      case C.FRAME_TYPES.WELCOME:
+        this.#onHandshakeFrame(C.FRAME_TYPES.WELCOME, frame);
+        return;
+      case C.FRAME_TYPES.PING:
+        this.#replyPong(frame);
+        return;
+      case C.FRAME_TYPES.PONG:
+        this.#settle(frame.id, (slot) => slot.resolve(frame.payload ?? {}));
+        return;
+      default:
+        break;
+    }
+
+    if (this.#state !== C.CHANNEL_STATES.READY) {
+      const err = new NeonaicProtocolError(`未完成握手就收到 ${type} 帧`);
+      err.code = C.ERROR_CODES.NOT_HANDSHAKEN;
+      this.#log.warn?.(`[joyous3/bridge] ${err.message}`);
+      this.#emit('error', err);
+      if (frame?.id) this.#sendError(frame.id, C.ERROR_CODES.NOT_HANDSHAKEN, err.message);
+      return;
+    }
+
+    switch (type) {
+      case C.FRAME_TYPES.REQUEST:
+        void this.#onRequest(frame).catch((e) => {
+          this.#log.error?.(`[joyous3/bridge] 处理请求帧时出现未捕获异常：${e?.message ?? e}`);
+          this.#emit('error', e);
+        });
+        return;
+      case C.FRAME_TYPES.RESPONSE:
+        this.#onResponse(frame);
+        return;
+      case C.FRAME_TYPES.EVENT:
+        this.#emit('event', frame);
+        return;
+      default: {
+        const err = new NeonaicProtocolError(`未知帧类型：${String(type)}`);
+        err.code = C.ERROR_CODES.BAD_FRAME;
+        this.#log.warn?.(`[joyous3/bridge] ${err.message}`);
+        this.#emit('error', err);
+        if (frame?.id) this.#sendError(frame.id, C.ERROR_CODES.BAD_FRAME, err.message);
+      }
+    }
+  }
+
+  /**
+   * @param {string} type
+   * @param {object} frame
+   */
+  #onHandshakeFrame(type, frame) {
+    // 对端可能在 accept 后立刻握手，而本端还没跑到 connect 回调：
+    // 此时补一次握手启动，否则首帧被静默丢弃、双方互等直到超时。
+    if (this.#state === C.CHANNEL_STATES.IDLE) {
+      this.#log.debug?.('[joyous3/bridge] 握手帧早于 beginHandshake 到达，已补启动握手');
+      this.beginHandshake();
+    }
+
+    if (this.#state === C.CHANNEL_STATES.READY) {
+      this.#log.warn?.(`[joyous3/bridge] 已握手完成，忽略重复的 ${type} 帧`);
+      return;
+    }
+    if (this.#state !== C.CHANNEL_STATES.HANDSHAKING) return;
+
+    const mismatch = this.#checkPeer(frame);
+    if (mismatch) {
+      this.#failHandshake(C.ERROR_CODES.UNSUPPORTED_VERSION, mismatch);
+      return;
+    }
+
+    this.#peer = {
+      role: String(frame.role ?? C.ROLES.JOYOUS),
+      name: String(frame.name ?? 'unknown'),
+      subname: String(frame.subname ?? ''),
+      version: String(frame.version ?? 'unknown'),
+      protocol: String(frame.protocol),
+      v: Number(frame.v),
+      capabilities: Array.isArray(frame.capabilities) ? [...frame.capabilities] : [],
+      session: String(frame.session ?? ''),
+      timestamp: Number(frame.ts ?? Date.now()),
+    };
+
+    if (type === C.FRAME_TYPES.HELLO) {
+      this.#send(selfFrame(C.FRAME_TYPES.WELCOME, this.#self, this.#sessionId));
+    }
+
+    this.#finishHandshake();
+  }
+
+  /** 完成握手，进入 READY */
+  #finishHandshake() {
+    this.#cleanupHandshakeTimer();
+    this.#setState(C.CHANNEL_STATES.READY);
+    this.#log.info?.(
+      `[joyous3/bridge] 握手成功：对端 ${this.#peer.role}/${this.#peer.name} v${this.#peer.version}`
+      + `（协议 v${this.#peer.v}，副名 ${this.#peer.subname || '无'}，`
+      + `能力 ${this.#peer.capabilities.join(',') || '无'}，会话 ${this.#sessionId}）`,
+    );
+    this.#startHeartbeat();
+    this.#emit('ready', this.#peer);
+  }
+
+  /**
+   * 握手失败：回错误帧并断开。
+   * @param {string} code
+   * @param {string} message
+   */
+  #failHandshake(code, message) {
+    const err = new NeonaicProtocolError(`握手失败（${code}）：${message}`);
+    err.code = code;
+    this.#log.error?.(`[joyous3/bridge] ${err.message}`);
+    this.#emit('error', err);
+    try {
+      this.#send({ v: C.PROTOCOL_VERSION, type: C.FRAME_TYPES.RESPONSE, id: null, ts: Date.now(), error: { code, message } });
+    } catch { /* 发送失败也应继续关闭 */ }
+    this.transportClosed(`握手失败（${code}）`, err);
+    this.#teardown(`握手失败（${code}）`);
+  }
+
+  /** @param {object} frame */
+  async #onRequest(frame) {
+    const id = frame?.id;
+    const method = frame?.method;
+
+    if (!id || typeof id !== 'string') {
+      this.#log.warn?.('[joyous3/bridge] 收到缺 id 的请求帧，已丢弃');
+      return;
+    }
+    if (!method || typeof method !== 'string') {
+      this.#sendError(id, C.ERROR_CODES.INVALID_ARGUMENT, '请求缺少 method');
+      return;
+    }
+
+    const handler = this.#methods.get(method);
+    if (!handler) {
+      this.#sendError(id, C.ERROR_CODES.UNKNOWN_METHOD, `未实现的方法：${method}`);
+      return;
+    }
+
+    try {
+      const payload = await handler(frame.payload ?? {}, frame);
+      this.#send({
+        v: C.PROTOCOL_VERSION,
+        type: C.FRAME_TYPES.RESPONSE,
+        id,
+        ts: Date.now(),
+        method,
+        ok: true,
+        payload: payload ?? {},
+      });
+    } catch (e) {
+      const code = e?.code && typeof e.code === 'string' ? e.code : C.ERROR_CODES.INTERNAL_ERROR;
+      this.#sendError(id, code, e?.message ?? String(e), e?.name);
+    }
+  }
+
+  /** @param {object} frame */
+  #onResponse(frame) {
+    const id = frame?.id;
+    if (!id || !this.#pending.has(id)) {
+      this.#log.warn?.(`[joyous3/bridge] 收到无对应请求的应答帧（id=${String(id)}），已丢弃`);
+      return;
+    }
+    if (frame.ok === false || frame.error) {
+      const code = frame?.error?.code ?? C.ERROR_CODES.INTERNAL_ERROR;
+      const message = frame?.error?.message ?? '对端返回了未说明原因的失败';
+      const err = new NeonaicProtocolError(`对端拒绝请求：${message}`);
+      err.code = code;
+      this.#settle(id, (slot) => slot.reject(err));
+      return;
+    }
+    this.#settle(id, (slot) => slot.resolve(frame.payload ?? {}));
+  }
+
+  /** @param {object} frame */
+  #replyPong(frame) {
+    this.#send({
+      v: C.PROTOCOL_VERSION,
+      type: C.FRAME_TYPES.PONG,
+      id: frame?.id ?? null,
+      ts: Date.now(),
+    });
+  }
+
+  // ---- 内部：发送与队列 ----
+
+  /**
+   * 送出（或尝试送出）一帧。**本方法不抛错**：编码与写出失败只记录并返回 false，
+   * 避免调用方（含 async 请求处理器）产出未处理的 Promise 拒绝。
+   * @param {object} frame
+   * @returns {boolean}
+   */
+  #send(frame) {
+    if (this.#state === C.CHANNEL_STATES.CLOSED) return false;
+
+    let text;
+    try {
+      text = Joyous3FrameCodec.encode(frame);
+    } catch (e) {
+      this.#log.error?.(`[joyous3/bridge] 待发送的帧无法编码：${e?.message ?? e}`);
+      this.#emit('error', e);
+      return false;
+    }
+
+    try {
+      this.#write(text);
+    } catch (e) {
+      this.#log.error?.(`[joyous3/bridge] 写出帧失败：${e?.message ?? e}`);
+      this.#emit('error', e);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * @param {string} id
+   * @param {string} code
+   * @param {string} message
+   * @param {string} [name]
+   */
+  #sendError(id, code, message, name) {
+    this.#send({
+      v: C.PROTOCOL_VERSION,
+      type: C.FRAME_TYPES.RESPONSE,
+      id,
+      ts: Date.now(),
+      ok: false,
+      error: { code, message, ...(name ? { name } : {}) },
+    });
+  }
+
+  /**
+   * @param {string} id
+   * @param {(slot: { resolve: Function, reject: Function, timer: any, method: string }) => void} action
+   */
+  #settle(id, action) {
+    const slot = this.#pending.get(id);
+    if (!slot) return;
+    this.#pending.delete(id);
+    if (slot.timer) clearTimeout(slot.timer);
+    action(slot);
+  }
+
+  /** @param {Error} err */
+  #rejectAll(err) {
+    for (const [id, slot] of [...this.#pending]) {
+      this.#pending.delete(id);
+      if (slot.timer) clearTimeout(slot.timer);
+      slot.reject(err);
+    }
+  }
+
+  /** @returns {string} */
+  #nextId() { return `${this.#sessionId}#${++this.#seq}`; }
+
+  // ---- 内部：心跳与状态 ----
+
+  #startHeartbeat() {
+    const interval = Number(this.#timeouts.HEARTBEAT);
+    if (!Number.isFinite(interval) || interval <= 0) return;
+
+    this.#heartbeatTimer = setInterval(() => {
+      if (!this.ready) return;
+
+      const id = this.#nextId();
+      const limit = Number(this.#timeouts.REQUEST);
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        // UDS 的「半开连接」不会自己报错，只能靠探活发现
+        this.#log.warn?.('[joyous3/bridge] 心跳未获应答，判定链路已失效');
+        this.#teardown('心跳超时');
+      }, limit > 0 ? limit : C.DEFAULT_TIMEOUTS.REQUEST);
+      timer.unref?.();
+
+      this.#pending.set(id, { resolve: () => { }, reject: () => { }, timer, method: C.FRAME_TYPES.PING });
+      if (!this.#send({ v: C.PROTOCOL_VERSION, type: C.FRAME_TYPES.PING, id, ts: Date.now() })) {
+        clearTimeout(timer);
+        this.#pending.delete(id);
+      }
+    }, interval);
+    this.#heartbeatTimer.unref?.();
+  }
+
+  #cleanupHandshakeTimer() {
+    if (this.#handshakeTimer) { clearTimeout(this.#handshakeTimer); this.#handshakeTimer = null; }
+  }
+
+  #cleanupTimers() {
+    this.#cleanupHandshakeTimer();
+    if (this.#heartbeatTimer) { clearInterval(this.#heartbeatTimer); this.#heartbeatTimer = null; }
+  }
+
+  /** @param {string} next */
+  #setState(next) {
+    if (this.#state === next) return;
+    const previous = this.#state;
+    this.#state = next;
+    this.#emit('state', next, previous);
+  }
+
+  /**
+   * @param {BridgeEvent} event
+   * @param {...*} args
+   */
+  #emit(event, ...args) {
+    const set = this.#listeners.get(event);
+    if (!set) return;
+    for (const handler of [...set]) {
+      try {
+        handler(...args);
+      } catch (e) {
+        this.#log.error?.(`[joyous3/bridge] 事件 ${event} 的监听器抛出异常：${e?.message ?? e}`);
+      }
+    }
+  }
+
+  /**
+   * 校验对端握手帧。
+   * @param {object} frame
+   * @returns {string|null}
+   */
+  #checkPeer(frame) {
+    if (frame.protocol !== C.PROTOCOL_NAME) {
+      return `协议名不匹配（对端为 ${String(frame.protocol)}，本端要求 ${C.PROTOCOL_NAME}）`;
+    }
+    const v = Number(frame.v);
+    if (!Number.isFinite(v) || v < this.#minVersion) {
+      return `协议主版本过低（对端为 ${String(frame.v)}，本端要求 >= ${this.#minVersion}）`;
+    }
+    if (frame.role !== C.ROLES.JOYOUS) {
+      return `对端角色不是 ${C.ROLES.JOYOUS}（对端自称 ${String(frame.role)}）`;
+    }
+    const caps = Array.isArray(frame.capabilities) ? frame.capabilities.map(String) : [];
+    const missing = this.#requiredCapabilities.filter((need) => !caps.includes(need));
+    if (missing.length) {
+      return `对端缺少必需能力：${missing.join(', ')}`;
+    }
+    return null;
+  }
+}
+
+/**
+ * 构造本端的握手帧。
+ * @param {string} type
+ * @param {{ name: string, subname?: string, version: string, capabilities: string[] }} self
+ * @param {string} sessionId
+ * @returns {object}
+ */
+function selfFrame(type, self, sessionId) {
+  return {
+    v: C.PROTOCOL_VERSION,
+    protocol: C.PROTOCOL_NAME,
+    type,
+    id: null,
+    ts: Date.now(),
+    role: C.ROLES.NEONAI,
+    name: self.name,
+    subname: self.subname ?? '',
+    version: self.version,
+    capabilities: [...self.capabilities],
+    session: sessionId,
+  };
+}

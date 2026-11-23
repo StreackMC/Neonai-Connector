@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "version": [3, "0.1.0"],
+    "id": "joyousv3"
+  },
+  "particulars": {
+    "name": "Joyous Plugin for Neonaic (v3)",
+    "author": ["kdxiaoyi"],
+    "description": "Expose a Minecraft server (with Joyous Plugin v3) as a standard Neonaic chat platform profile.",
+    "url": "https://github.com/StreackMC/Neonai-Connector/tree/main/extensions/joyous3",
+    "license": "AGPL-3.0 modified"
+  },
+  "entry": "./src/entry.js",
+  "depends": {},
+  "softdepends": {}
+}
