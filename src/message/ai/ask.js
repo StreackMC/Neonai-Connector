@@ -55,19 +55,9 @@ async function askAI(userMessage, options) {
   if (!Array.isArray(conf.AIlist)) conf.AIlist = [conf.AIlist];
   conf.AIlist = conf.AIlist.map((v) => (typeof v === 'string' ? v.trim() : parseString(v, false).trim()));
 
-  // 对覆写 tool 处理
+  // 覆写工具只保证是数组；内容的归一化（含字符规整、剔除无效项）统一由 callProvider 负责，
+  // 避免这里和 callProvider 各写一套规整规则、日后漂移。
   if (!Array.isArray(conf.overrideAITool)) conf.overrideAITool = [conf.overrideAITool];
-  conf.overrideAITool = conf.overrideAITool.map((/** @type {import('./toolRegistry.js').NeonaicTAIToolDef|null} */v) => {
-    return (v?.namespace && v?.name && typeof v?.execute === 'function')
-      ? {
-        namespace: parseString(v.namespace),
-        name: parseString(v.name),
-        description: (v?.description) ? parseString(v?.description) : "",
-        inputSchema: v?.inputSchema,
-        execute: v.execute
-      }
-      : null;
-  });
 
   // 身份投递：把「当前对话者是谁」注册成一个**临时 AI 工具**，由模型按需调用。
   //

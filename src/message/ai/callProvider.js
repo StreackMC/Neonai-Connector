@@ -149,8 +149,16 @@ async function callProvider(provider, userMessage, overrideAITool = [], override
   // ⚠️ 用一次 buildToolSet 构建，不要对两个「工具表」再套 joinObject：
   // 那会把 `{tools, toolsContext}` 当成两层结构做浅合并，后者会把前者的整个 `tools` 键覆盖掉。
   const userInput = plainTextOf(userMessage);
-  /** 临时工具（overrideAITool）过滤后的列表 */
-  const overrideTools = Array.isArray(overrideAITool) ? overrideAITool.filter(Boolean) : [];
+  /**
+   * 临时工具（overrideAITool）归一化后的列表。
+   *
+   * 必须走 `normalizeAIToolDef`：临时工具不经 `registerAITool`，如果只做 `filter(Boolean)`，
+   * 含 `:` / `-` / 空格的名字会绕过字符规整 —— 它们的模型可见名可能与某个正式工具撞上，
+   * 于是「临时叠加」变成「悄悄替换掉别人」。
+   */
+  const overrideTools = (Array.isArray(overrideAITool) ? overrideAITool : [])
+    .map((v) => neonaicAIToolRegistry.normalizeAIToolDef(v))
+    .filter(Boolean);
   // 临时工具排在后面：同名时后写入的覆盖前者，即临时工具优先
   const tools = {
     ...providerToolSet,
