@@ -22,7 +22,7 @@
 - ⚠️ **`getList(key, def = [])`/`getString(key)` 要显式传默认值**，否则「字段缺省」得到 `[]`/`undefined`，被归一化层误判成「用户写了空值」并记 issue。
 - ⚠️ 写出的是 **JSON5**（键无引号、单引号），读回要 `JSON5.parse`；嵌套路径**不能下探数组**。macOS 大小写不敏感，`import './AI.js'` 这类错误本地不报、**Linux 必炸**。
 
-**命令系统**：`registerCommand(ns, name, handler, opts)`，import 时自注册，`this` 是 `NeonaicCommandContext`。opts：`alias`/`permissions`/`description`/`usage`/`permissionDefault`。输入解析全仓库只有一份 `resolveCommandArgs(input, prefixes?, trim)`：省略 `prefixes` 时与旧 `parseArgs` 一致；传了 `prefixes` 而**无一匹配返回 `null`**（交给 AI 兜底）；长度 0 的 token 被丢弃（既有行为）。
+**命令系统**：`registerCommand(ns, name, handler, opts)`，import 时自注册，`this` 是 `NeonaicCommandContext`。opts：`alias`/`permissions`/`description`/`usage`/`permissionDefault`。**名字只在命名空间内唯一**：不同 ns 可同名/同别名，均可注册；裸名与裸别名由**首次注册者**占据，后来者用 `ns:name` / `ns:alias` 访问（不会互相遮蔽）。输入解析全仓库只有一份 `resolveCommandArgs(input, prefixes?, trim)`：省略 `prefixes` 时与旧 `parseArgs` 一致；传了 `prefixes` 而**无一匹配返回 `null`**（交给 AI 兜底）；长度 0 的 token 被丢弃（既有行为）。
 
 **权限系统**（`command/permissionServer.js`）：4 层（临时 > 永久按用户 > 全局临时 > 全局永久）；执行者链 `["USR#x","GRP#y"]` 从左继承，末尾隐式 `*`。
 - **表达式**：叶子=字符串（可带 `!` ＝须缺失）；数组=分组，语义**按嵌套深度交替**（0 层 AND → 1 层 OR → 2 层 AND…；`[[[a,b],c]]` = (a AND b) OR c）。`[]` 恒 true、`[[]]` = false。
@@ -67,7 +67,7 @@
 
 ## Joyous v3（`extensions/joyous3/`，第一期已落地）
 - **定位**：MC 聊天的**规范平台**，照抄 qqbot。平台只管 UDS 传输 + `chat.publish`/`chat.toMc` 翻译；命令、AI、权限、事件回内核。v2 的 `ai.request`/`command.execute`/`identity.*` 已删。
-- **多实例**：`secret.json.platforms[]` 每个 `type:"joyous"` 各一实例；UDS 端点按 profile 派生。类内**禁止模块级连接状态**。命令/AI 工具用 `joyous3` 命名空间，避免与 v2 冲突。
+- **多实例**：`secret.json.platforms[]` 每个 `type:"joyous"` 各一实例；UDS 端点按 profile 派生。类内**禁止模块级连接状态**。命令/AI 工具用 `joyous3` 命名空间与 v2 区分（`mc`/`bridge` 同名可共存，裸名归先注册的 `joyous`）。
 - **分派**：@BotName/@BotSubName → `resolveReply({dispatchEvent:false})`；否则前缀命令 → 手动解析执行（失败静默）；否则不做。⚠️ 不能用 `resolveReply({AI:false})` 当命令分支（会回兜底文案刷屏）。
 - **身份**：`jUSR#uuid@profile` / `jGRP#channel@profile`；名录 `persist:false, overwrite:false`。不做跨身份绑定。
 - **握手**：`v >= protoMin(≥3)` + 必须申报 `capabilities:["chat.publish"]`，按实例配置校验。

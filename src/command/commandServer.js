@@ -2,7 +2,7 @@
  * commandServer.js — 命令注册与执行引擎（纯逻辑，无 UI 依赖）
  *
  * 提供：
- *   registerCommand(name, handler, opts) — 注册命令（含权限）
+ *   registerCommand(namespace, name, handler, opts) — 注册命令（含权限）
  *   executeCommand(cmdName, ctx, ...args) — 执行 + auto-catch
  *   executeCommandSilent(cmdName, ctx, ...args) — 执行 + throw
  *   resolveCommandArgs(input, prefixes) / inferNext(input) / getCommands() — 工具
@@ -125,11 +125,12 @@ function resolveCommandArgs(input, prefixes, trim = false) {
 /**
  * 注册命令。
  *
- * 冲突规则（先到先得 + 唯一覆盖例外）：
- *   - 新命令「别名」与已有「原名」冲突 → 覆盖：该别名占据那个全局原名槽，
- *     原命令仅可经命名空间限定访问（若无命名空间则被完全覆盖）。
- *   - 其余冲突（原名冲突、别名冲突、命名空间限定名冲突等）→ 不注册，返回冲突命令列表。
+ * 冲突规则（命名空间内先到先得，跨命名空间互不遮蔽）：
+ *   - 同一个 `ns:name` / `ns:alias` 重复注册 → 不注册，返回冲突命令列表。
+ *   - 不同命名空间可以有同名命令、同别名命令 → 均可注册；裸名/裸别名固定由**首次注册者**
+ *     占据，后来者用 `ns:name` / `ns:alias` 访问。这样旧注册不会被静默遮蔽。
  *
+ * @param {string} namespace 命令所属命名空间
  * @param {string} name 命令原名
  * @param {(...args) => any} handler 参数以 ...args 展开传入，this 为命令上下文
  * @param {import('#src/command/commandInterface.js').CommandRegisterOptions} opts 命令附加信息
@@ -152,46 +153,31 @@ function registerCommand(namespace, name, /** @this {NeonaicCommandContext} */ha
     description: opts.description, usage: opts.usage,
   };
 
-  // ---- 冲突检测（先到先得；别名撞原名属覆盖例外）----
+  // ---- 冲突检测（只在命名空间内判重；跨命名空间允许同名）----
   const conflicts = [];
   const seen = new Set();
   const addConflict = (c) => { if (!seen.has(c)) { seen.add(c); conflicts.push(c); } };
 
-  // 原名冲突
-  if (globalNames.has(name)) addConflict(globalNames.get(name));
-  if (globalAliases.has(name)) addConflict(globalAliases.get(name));
-
-  // 别名冲突（别名撞原名 → 覆盖例外不冲突；别名撞别名 → 冲突）
-  for (const a of aliases) {
-    if (a === name) continue; // 别名与原名相同：同槽，无冲突
-    if (globalAliases.has(a)) addConflict(globalAliases.get(a));
-  }
-
-  // 命名空间限定名冲突（仅非全局命令）
-  if (namespace) {
-    if (fqns.has(`${namespace}:${name}`)) addConflict(fqns.get(`${namespace}:${name}`));
-    for (const a of aliases) {
-      if (fqns.has(`${namespace}:${a}`)) addConflict(fqns.get(`${namespace}:${a}`));
-    }
+  // 同一个 ns:name / ns:alias 才算冲突。别名与原名相同属同槽，不重复判。
+  for (const ref of [name, ...aliases.filter((a) => a !== name)]) {
+    const fqn = `${namespace}:${ref}`;
+    if (fqns.has(fqn)) addConflict(fqns.get(fqn));
   }
 
   if (conflicts.length) return conflicts;
 
   // ---- 注册 ----
-  // 覆盖例外：新命令别名占据已有全局原名槽
+  // 裸名/裸别名只是快捷方式：跨命名空间重名时保留首次注册者，避免后来者静默遮蔽旧命令。
+  // 后来者不是失效，只是必须用 ns:name / ns:alias 访问。
+  if (!globalNames.has(name)) globalNames.set(name, cmd);
   for (const a of aliases) {
     if (a === name) continue;
-    if (globalNames.has(a)) globalNames.set(a, cmd); // 覆盖：别名替代该原名
+    if (!globalAliases.has(a)) globalAliases.set(a, cmd);
   }
 
-  globalNames.set(name, cmd);
-  for (const a of aliases) {
-    if (a !== name) globalAliases.set(a, cmd);
-  }
-  if (namespace) {
-    fqns.set(`${namespace}:${name}`, cmd);
-    for (const a of aliases) fqns.set(`${namespace}:${a}`, cmd);
-  }
+  fqns.set(`${namespace}:${name}`, cmd);
+  for (const a of aliases) fqns.set(`${namespace}:${a}`, cmd);
+
   allCommands.push(Object.freeze(cmd));
   return null;
 }
