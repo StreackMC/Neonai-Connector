@@ -81,7 +81,10 @@ export function pickAIList(routing, fallback, ctx) {
 /**
  * 判断单条规则的 `when` 是否匹配上下文。
  *
- * 各字段之间为 **AND**；字段内的数组为 **OR**（`permission` 例外，见下）。
+ * 各字段之间为 **AND**。`scene` / `group` / `user` 的字段内数组为 **OR**，
+ * 但以 `!` 开头的项改为「不等于」（反选），且**反选优先**：任一反选项命中即整条规则不通过。
+ * 所以 `group: ["!GRP#bad", "!GRP#spam"]` 表示「除这两个群以外都匹配」，
+ * `user: ["USR#a", "!USR#b"]` 表示「a 可以、b 不行」。`permission` 例外，见下。
  * @apiNote 未出现的字段视为不约束（即匹配）。
  * @param {object|undefined} when 规则条件
  * @param {RouteContext} ctx 上下文
@@ -90,10 +93,10 @@ export function pickAIList(routing, fallback, ctx) {
 function matchesRule(when, ctx) {
   if (!when || typeof when !== 'object') return true;
 
-  // 场景 / 群 / 用户：字段内 OR
-  if (!inList(when.scene, ctx.scene)) return false;
-  if (!inList(when.group, ctx.group)) return false;
-  if (!inList(when.user, ctx.user)) return false;
+  // 场景 / 群 / 用户：字段内 OR，但 "!x" 为反选且优先
+  if (!inList(when.scene, ctx.scene, 'scene')) return false;
+  if (!inList(when.group, ctx.group, 'group')) return false;
+  if (!inList(when.user, ctx.user, 'user')) return false;
 
   // 权限：字段内 AND（列出的每个权限都必须具备），用整条执行者链判定，使群级授权同样生效
   if (when.permission !== undefined && when.permission !== null) {
@@ -154,14 +157,38 @@ function expandUse(use, base) {
 }
 
 /**
- * 字段内的 OR 判定。字段缺省（undefined/null）视为不约束。
+ * 字段内匹配：正项任一命中即匹配；`!` 前缀是反选，命中任一反选项即不匹配。
+ *
+ * 只写反选项（如 `group: "!GRP#bad"`）是合法的，含义是「除它以外都匹配」。
+ * 这与 `AIlist` 的「只写排除项报错」不同：这里是匹配条件，不是候选名单，语义无歧义。
+ *
  * @param {*} value 规则字段值
  * @param {string} target 上下文中对应值
+ * @param {string} field 字段名，仅用于告警文本
  * @returns {boolean}
  */
-function inList(value, target) {
+function inList(value, target, field) {
   if (value === undefined || value === null) return true;
-  return normalizeList(value).includes(target);
+  const items = normalizeList(value);
+  if (!items.length) return true;
+
+  let hasPositive = false;
+  let matched = false;
+  for (const item of items) {
+    const negated = item.startsWith(NEGATE);
+    const name = negated ? item.slice(1) : item;
+    if (!name) {
+      getLogger().platP.warn(`[qqbot] AI 路由规则 when.${field} 含空反选项 "!"，已忽略该项`);
+      continue;
+    }
+    if (negated) {
+      if (target === name) return false; // 反选优先：命中即整条规则不通过
+    } else {
+      hasPositive = true;
+      if (target === name) matched = true;
+    }
+  }
+  return hasPositive ? matched : true;
 }
 
 /**

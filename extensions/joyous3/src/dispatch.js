@@ -26,6 +26,9 @@ import { neonaicConfManager } from '#src/system/confManager.js';
 import { parseString } from '#src/utils/chore.js';
 import { joyous3Convert } from './convert.js';
 
+/** `when.scene/group/user` 的反选前缀（语义与 qqbot 的 aiRoute 一致） */
+const NEGATE = '!';
+
 /**
  * 本端说话者（bot）的可读名。@ 判定的候选集就是它。
  * @param {object} cfg
@@ -188,7 +191,8 @@ export function createDispatcher({ profile, getConfig, logger = getLogger().plat
  * 按 profile 的 `aiRouting` 选出本轮可用的 AI Profile 列表。
  *
  * 语义与 qqbot 的 `pickAIList` 一致：规则自上而下、首条命中即用；
- * `use: "*"` 表示「沿用平台白名单」，因此路由永远无法越过 `allowedAI`。
+ * `use: "*"` 表示「沿用平台白名单」，因此路由永远无法越过 `allowedAI`；
+ * `when.scene/group/user` 的 `!x` 为反选（详见 qqbot 的 aiRoute.js）。
  *
  * @param {object[]} routing
  * @param {string[]} fallback
@@ -216,9 +220,9 @@ export function pickAIList(routing, fallback, ctx) {
 function matchesRule(when, ctx) {
   if (!when || typeof when !== 'object') return true;
 
-  if (!inList(when.scene, ctx.scene)) return false;
-  if (!inList(when.group, ctx.group)) return false;
-  if (!inList(when.user, ctx.user)) return false;
+  if (!inList(when.scene, ctx.scene, 'scene')) return false;
+  if (!inList(when.group, ctx.group, 'group')) return false;
+  if (!inList(when.user, ctx.user, 'user')) return false;
 
   if (when.permission !== undefined && when.permission !== null) {
     for (const perm of normalizeList(when.permission)) {
@@ -261,13 +265,35 @@ function expandUse(use, base) {
 }
 
 /**
+ * 字段内匹配：正项任一命中即匹配；`!` 前缀是反选，命中任一反选项即不匹配。
+ * 与 qqbot 的 aiRoute.js 保持同一语义（含「只写反选项合法」）。
  * @param {*} value
  * @param {string} target
+ * @param {string} field 字段名，仅用于告警文本
  * @returns {boolean}
  */
-function inList(value, target) {
+function inList(value, target, field) {
   if (value === undefined || value === null) return true;
-  return normalizeList(value).includes(target);
+  const items = normalizeList(value);
+  if (!items.length) return true;
+
+  let hasPositive = false;
+  let matched = false;
+  for (const item of items) {
+    const negated = item.startsWith(NEGATE);
+    const name = negated ? item.slice(1) : item;
+    if (!name) {
+      getLogger().platP.warn(`[joyous3] AI 路由规则 when.${field} 含空反选项 "!"，已忽略该项`);
+      continue;
+    }
+    if (negated) {
+      if (target === name) return false;
+    } else {
+      hasPositive = true;
+      if (target === name) matched = true;
+    }
+  }
+  return hasPositive ? matched : true;
 }
 
 /**
