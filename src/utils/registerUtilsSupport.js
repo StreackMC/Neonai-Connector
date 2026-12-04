@@ -4,13 +4,17 @@ import { neonaicPermissionServer } from "#src/command/permissionServer.js";
 import { neonaicAI } from "#src/message/ai.js";
 import * as frag from "#src/message/messageFragment.js";
 import { neonaicConfManager } from "#src/system/confManager.js";
-import { parseString } from "#src/utils/chore.js";
+import { neonaicLifeCycleManager } from "#src/system/lifeCycleManager.js";
+import { neonaicChore, parseString } from "#src/utils/chore.js";
 import { neonaicNetwork } from "#src/utils/io.js";
 import { neonaicMath, NeonaicMatrix } from '#src/utils/math.js';
 import { NeonaicIllegalStateError, NeonaicNetworkError } from "#src/utils/NeonaicNewableError.js";
 import { NeonaicUriMeta } from "#src/utils/NeonaicUriMeta.js";
 import z from "zod";
+import { platform, release, tmpdir } from 'node:os';
 const [registerAITool, registerCommand] = [neonaicAI.registerAITool, neonaicCommandServer.registerCommand];
+
+// --- 常量枚举
 
 const NS = 'neonaic';
 const CMD_PERM = {
@@ -21,6 +25,49 @@ const CMD_PERM = {
   /** 包含命令名的权限+超级管理员 */
   superop_only: (name) => [['neonaic.command.' + name, neonaicCommandInterface.COMMAND_ENUMS.PERM_SUPERADMIN]],
 };
+
+// --- 一些工具
+
+// 带有缓存地获取外网可达性
+
+/**
+ * @typedef {Object} NeonaicTInternetReachableStatus
+ * @property {number} timestamp - 缓存时间戳
+ * @property {Readonly<{name: string, ok: boolean}[]>} result - 请求结果
+*/
+
+const internetReachable = {
+  /** @type {Readonly<NeonaicTInternetReachableStatus>} */
+  _cache: Object.freeze({
+    timestamp: 0,
+    result: Object.freeze([]),
+  }),
+
+  async updateAndGet() {
+    if (Date.now() - this._cache.timestamp < 60e3/* 60秒 */) { return this._cache; };
+
+    const fetches = [
+      ["Streack", neonaicNetwork.fetch("https://streack.top/assets/search-suggestion.json", 5000, { mode: 'blacklist', list: [] })],
+      ["Github", neonaicNetwork.fetch("https://github.com/StreackMC/Neonai-Connector/blob/main/README.md", 5000, { mode: 'blacklist', list: [] })],
+      ["Bilibili", neonaicNetwork.fetch("https://space.bilibili.com/1987247870", 5000, { mode: 'blacklist', list: [] })],
+    ];
+
+    const results = await Promise.all(
+      fetches.map(([name, promise]) => {
+        return promise.then((res) => ({ name, ok: res.ok })).catch(() => ({ name, ok: false }));
+      })
+    );
+
+    this._cache = Object.freeze({
+      timestamp: Date.now(),
+      result: Object.freeze(results),
+    });
+
+    return this._cache;
+  }
+};
+
+// --- 注册命令与工具
 
 const ai = () => {
   registerAITool(NS, 'webfetch', {
@@ -234,6 +281,63 @@ const cmd = () => {
   }, {
     description: "…… @deprecated",
     permissionDefault: true
+  });
+
+  registerCommand('neonaic', 'ping', async function () {
+    const internet = internetReachable.updateAndGet();
+    const isDetailVisible = neonaicPermissionServer.checkPermissionFromContext(this, [[neonaicCommandInterface.COMMAND_ENUMS.PERM_SUPERADMIN, "neonaic.commmand.version.detailed"]]);
+
+    // ---- 格式化字符 ----
+    const B = neonaicLifeCycleManager.ANSI.bold;
+    const C = neonaicLifeCycleManager.ANSI.cyan;
+    const D = neonaicLifeCycleManager.ANSI.dim;
+    const R = neonaicLifeCycleManager.ANSI.reset;
+
+    // ---- 运行时读取 ----
+    const nodeVer = process.version;
+    const osVer = platform() + ' ' + release();
+    const cwd = process.cwd();
+    const tmp = tmpdir();
+
+    // ---- 管理员可见附加信息 ----
+    const AdditionalSysLine = isDetailVisible ? ([
+      `${B}Node.js版本：${R}${nodeVer}`,
+      `${B}操作系统：${R}${osVer}`,
+      `${B}工作目录：${R}${cwd}`,
+      `${B}PID：${R}${process.pid}`,
+      `${B}父进程PID：${R}${process.ppid}`,
+      `${B}内存：${R}已用${neonaicChore.parseStorageText(process.memoryUsage().rss)}`,
+      `${B}临时目录：${R}${tmp}`,
+      `${B}调试模式：${R}${neonaicLifeCycleManager.DEBUGING ? '✓ 已启用' : '× 未启用'}`,
+    ].join('\n')) : '';
+
+    // ---- 构造外网可达性结果 ----
+    let internetStatus = ['网络可达性：'];
+    let scores = 0;
+    (await internet).result.forEach(({ name, ok }) => {
+      if (isDetailVisible) internetStatus.push(`- ${B}${name}：${R}${ok ? '✓ 可达' : '× 不可达'}`);
+      if (ok) scores++;
+    });
+    if (scores === 0) {
+      internetStatus[0] += (`${D}× 均无法访问${R}`);
+    } else if (scores < (await internet).result.length) {
+      internetStatus[0] += (`${D}⚠ 部分不可达${R}`);
+    } else {
+      internetStatus[0] += (`${D}✓ 全部可用${R}`);
+    }
+
+    return [
+      "Pong!",
+      `${B}Neonaic版本：${R}${neonaicLifeCycleManager.APP_VERSION}`,
+      `${B}已运行：${R}${neonaicChore.parseDuration2Text(neonaicLifeCycleManager.KEEP_ALIVE_INTERVAL_MS)}`,
+      AdditionalSysLine,
+      '',
+      ...internetStatus,
+    ].join('\n');
+  }, {
+    description: '获取 Neonai Connector 的运行状态',
+    permissions: ['neonaic.command.ping'],
+    permissionDefault: true,
   });
 };
 
