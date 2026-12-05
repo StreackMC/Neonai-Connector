@@ -10,21 +10,26 @@
  *   否则
  *     → 什么都不做（普通聊天）
  *
- * 注意两处与「照抄」有关但容易抄错的细节：
- *   1. `dispatchEvent: false` —— 本期不做 chatsync，若让 `resolveReply` 广播事件，
- *      仍在运行的 v2 joyous 会把它当成「外部聊天」再内播回 MC，造成重复。
+ * 注意几处与「照抄」有关但容易抄错的细节：
+ *   1. **每一条聊天都广播一次 `NeonaicMessageEvent`**（带平台实例），
+ *      由 chatsync 等监听者按配置决定要不要转发。广播由本文件负责、且**只此一次**：
+ *      `resolveReply` 一律传 `dispatchEvent: false`，否则内核会再发一条 `pm = null`
+ *      的门控事件，同一条消息就被处理两遍。
  *   2. 命令分支**不能**用 `resolveReply({ AI: false })`：那会在没有命令时返回
  *      「静静地看着你」这类兜底文案，在 MC 公屏上就是刷屏。必须手动解析、手动执行。
  */
 
 import { NeonaicCommandContext, neonaicCommandServer } from '#src/command/commandServer.js';
 import { neonaicPermissionServer } from '#src/command/permissionServer.js';
+import { neonaicEventBus } from '#src/event/neonaicEventBus.js';
+import { NeonaicMessageEvent } from '#src/event/neonaicEventInterface.js';
 import { getLogger } from '#src/logger/Logger.js';
 import { neonaicMessageIn } from '#src/message/messageIn.js';
 import { neonaicUserDirectory } from '#src/message/userDirectory.js';
 import { neonaicConfManager } from '#src/system/confManager.js';
 import { parseString } from '#src/utils/chore.js';
 import { joyous3Convert } from './convert.js';
+import { joyous3Registry } from './registry.js';
 
 /** `when.scene/group/user` 的反选前缀（语义与 qqbot 的 aiRoute 一致） */
 const NEGATE = '!';
@@ -96,6 +101,10 @@ export function createDispatcher({ profile, getConfig, logger = getLogger().plat
     const mention = joyous3Convert.findMention(chat.text, names);
     const message = joyous3Convert.buildIncomingMessage(chat.text, mention);
 
+    // 广播给 chatsync 这类监听者。必须带平台实例：不带 `pm` 的事件是内核的「消息门控」，
+    // 监听者据此区分「外部消息」与「自己生成的回复」。
+    broadcast(message, executor);
+
     // 正文只进 debug：MC 公屏的消息量大，info 级会把日志刷满
     logger.debug?.(
       `[joyous3/${profile}] ${chat.name}（${chat.uuid}）@${chat.channel}：${chat.text}`,
@@ -112,13 +121,46 @@ export function createDispatcher({ profile, getConfig, logger = getLogger().plat
   }
 
   /**
+   * 把一条 MC 聊天广播到内核事件总线。
+   *
+   * - **必须带平台实例**：`pm = null` 的事件是 `resolveReply` 的「消息门控」，
+   *   监听者（chatsync）据此把它当成内部事件跳过；
+   * - `cancelable: false`：普通聊天不允许被监听者吞掉，命令/AI 的解析不受影响；
+   * - 这里是**唯一**的广播点：`replyByMention` 固定 `dispatchEvent: false`，
+   *   否则同一条消息会出现两条事件（一条带 pm、一条不带），下游只能靠猜。
+   *
+   * @param {import('#src/message/messageFragment.js').NeonaicMessage} message
+   * @param {string[]} executor
+   * @returns {void}
+   */
+  function broadcast(message, executor) {
+    const platform = joyous3Registry.get(profile);
+    if (!platform) {
+      logger.debug?.(`[joyous3/${profile}] 平台实例尚未登记，跳过消息广播`);
+      return;
+    }
+    try {
+      neonaicEventBus.dispatchEvent(new NeonaicMessageEvent(
+        platform,
+        executor,
+        message,
+        undefined,
+        { cancelable: false },
+      ));
+    } catch (e) {
+      // 广播失败不能影响命令/AI：事件监听者的异常由各自吞掉，这里只兜住构造/分发错误
+      logger.warn?.(`[joyous3/${profile}] 消息广播失败：${e?.message ?? e}`);
+    }
+  }
+
+  /**
    * @命中：交给内核统一解析（命令优先 → AI 兜底）。
    * @param {{ cfg: object, message: import('#src/message/messageFragment.js').NeonaicMessage, executor: string[], chat: object }} input
    * @returns {Promise<string|null>}
    */
   async function replyByMention({ cfg, message, executor, chat }) {
     const result = await neonaicMessageIn.resolveReply(message, {
-      // 本期不做 chatsync：不广播事件，避免 v2 内播把这条消息再送回 MC
+      // 事件已由 broadcast() 统一广播；这里再广播会多出一条不带 pm 的门控事件
       dispatchEvent: false,
       AI: cfg.useAI,
       AIlist: pickAIList(cfg.aiRouting, cfg.allowedAI, {

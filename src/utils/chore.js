@@ -376,5 +376,54 @@ export const neonaicChore = Object.freeze({
 
     // settled 已在 race 中启动，这里直接等全部落定，顺序天然对应
     return Promise.all(settled);
-  }
+  },
+
+  /**
+   * 根据给定的规则匹配输入数据集，返回匹配结果
+   * @param {Set<String>|String[]} inputs 原始数据集，隐式类型对齐为 Set
+   * @param {Set<String>|String[]} rules 匹配规则：* 通配、?单配、开头!反选。隐式类型对齐为 Set
+   * @returns {Set<String>} 匹配结果
+   */
+  match: (inputs, rules) => {
+    const toSet = (v) =>
+      v instanceof Set ? v
+        : Array.isArray(v) ? v
+          : [v];
+
+    const data = new Set(toSet(inputs).map(parseString).filter(Boolean));
+    const ruleList = [...new Set(toSet(rules).map(parseString))];
+
+    const positive = [];
+    const negative = [];
+    let matchAll = false;
+
+    for (const rule of ruleList) {
+      if (rule === '*') { matchAll = true; continue; }
+      if (rule.startsWith('!')) {
+        const p = rule.slice(1);
+        if (p) negative.push(p);
+      } else {
+        positive.push(rule);
+      }
+    }
+
+    const toRegex = (p) =>
+      new RegExp('^' + p
+        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*/g, '.*')
+        .replace(/\?/g, '.') + '$');
+
+    const matched = new Set();
+    const posRes = positive.map(toRegex);
+    const negRes = negative.map(toRegex);
+
+    for (const item of data) {
+      const hit = matchAll || posRes.some(r => r.test(item));
+      if (!hit) continue;
+      if (negRes.some(r => r.test(item))) continue;
+      matched.add(item);
+    }
+
+    return matched;
+  },
 });

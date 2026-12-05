@@ -70,3 +70,12 @@
 
 ## 小游戏（`extensions/`）
 - **Wordle**（`wd`）：难度别名 `n`/`hard`/`uh`（**刻意不收 `h`**）；字母判定**按份数结算** ⇒ `missing` ≠「答案里没有」；参数解析 `sub = args[0]` 与 `param = args.join('')` 要分开判。**24 点**（`24`/`tf`/`tfp`）：4 数取自 1–13，**允许重复、不保证有解**（约 25% 无解），**每局一次机会**（只有 `invalid` 不消耗）；`/24 solve` 永远列全。
+
+## ChatSync（`extensions/chatsync/`）
+- **只处理带 `pm` 的 `neonaic:message`**：`resolveReply` 自己分发的那条 `pm=null`（消息门控）会被跳过，同一条消息因此不会转发两次。qqbot 目前只有「群聊非 @」会带 `pm` 广播；私聊与 @ 消息没有入站事件。
+- **`chore.match(inputs, rules)`**：`*` 任意长、`?` 单字符、`!` 反选且**反选优先**；`inputs` 是候选集（返回 Set），`rules` 里同时给 `*` 与 `!x` 等同于「全部减 x」。`from.platform` 拿 `[profile, type]` 当候选 → 写类型名可覆盖该类型全部实例。
+- **目的地唯一性**：`resolveDestinations` 返回 `empty/none/ambiguous` 三种失败；`warnOnce` 按 `route.index:destIndex` 只告警一次（跨 reload 不会重置）。
+- **开关存储**：`config/saves/chatsync-state.json`，键 `flag.user` —— 两段都做 `\.` 转义（`NeonaicConfig` 点号是嵌套分隔符）。用 `WRITE_MODES.INERTIA` + 显式 `save()`，避免每条命令写盘。
+- **回环指纹**：`profile \u0001 scene \u0001 折叠空白后的文本`；记录用 `where`，检查用 `scenesForMatch`（无场景时是 `'private'`）⇒ 私聊目的地对不上，仅群/频道有效。
+- **`%time_<格式>%` 必须先替换**：否则 `%time_YYYY-MM-DD%` 里的 `%` 会被通用占位符正则当成未知记号。`%%` 用 `\u0000` 暂存后再还原。
+- **命令裸名风险**：`joyous:chatsync` 先注册会占据裸名 `chatsync`；本拓展的 `cs` 别名与 `chatsync:chatsync` 仍然可用（已实测）。

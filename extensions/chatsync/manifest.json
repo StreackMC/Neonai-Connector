@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "version": [1, "0.1.0"],
+    "id": "chatsync"
+  },
+  "particulars": {
+    "name": "ChatSync Extension",
+    "author": ["kdxiaoyi"],
+    "description": "Sync chats among mutiple chats.",
+    "url": "https://github.com/StreackMC/Neonai-Connector/tree/main/extensions/chatsync",
+    "license": "AGPL-3.0 modified"
+  },
+  "entry": "./src/entry.js",
+  "depends": {},
+  "softdepends": {}
+}
