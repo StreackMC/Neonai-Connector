@@ -22,6 +22,13 @@ const PRIVATE_SCENE = 'private';
 
 /**
  * 规则组对应的权限名。
+ *
+ * 这**一条**权限同时充当「使用授权」与「用户开关」：
+ *   - 具备 → 该规则组对这名用户生效；
+ *   - 缺失（显式 false）→ 不生效，即用户用 `chatsync off` 关掉了它；
+ *   - 未设置 → 取规则配置里的 `with.default`。
+ * 因此命令只是 PermissionServer 的一层薄封装，没有第二份状态。
+ *
  * @param {string} flag
  * @returns {string}
  */
@@ -65,10 +72,25 @@ function matchSource(route, ctx) {
 }
 
 /**
- * 规则组权限 + 额外权限。
+ * 这条执行者链是否开启了该规则组。
  *
- * - `chatsync.flag.<flag>` 的**未设置**视为通过（`fallback = true`）：
- *   默认允许使用，管理员可以用一条 `false` 精确封禁某人，而不是要求先给所有人授权才生效。
+ * 只查 `chatsync.flag.<flag>` 一条权限：未显式设置时取 `with.default`，
+ * 与「谁能用」是同一个问题——开关本身就是授权。
+ *
+ * @param {object} route
+ * @param {string[]} chain 执行者链
+ * @returns {boolean}
+ */
+function isEnabled(route, chain) {
+  return neonaicPermissionServer
+    .checkPermission(chain, flagPermission(route.flag), route.with.defaultEnabled) === true;
+}
+
+/**
+ * 规则组开关 + 额外权限。
+ *
+ * - `chatsync.flag.<flag>`：未设置时取 `with.default`（模板里是 `true`，
+ *   即新装的拓展默认可转发；管理员可显式设 `false` 精确封禁）。
  * - `with.permission` 的叶子权限未设置视为不通过（`fallback = false`）：额外要求必须显式授予。
  *
  * @param {object} route
@@ -76,10 +98,10 @@ function matchSource(route, ctx) {
  * @returns {boolean}
  */
 function isPermitted(route, chain) {
-  if (!neonaicPermissionServer.checkPermission(chain, flagPermission(route.flag), true)) return false;
+  if (!isEnabled(route, chain)) return false;
   const extra = route.with.permission;
   if (!Array.isArray(extra) || extra.length === 0) return true;
-  return neonaicPermissionServer.checkPermission(chain, extra, false);
+  return neonaicPermissionServer.checkPermission(chain, extra, false) === true;
 }
 
 /**
@@ -193,6 +215,7 @@ export const chatsyncRouter = {
   flagPermission,
   listPlatformProfiles,
   matchSource,
+  isEnabled,
   isPermitted,
   resolveDestinations,
   buildContext,

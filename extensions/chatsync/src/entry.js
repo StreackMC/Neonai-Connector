@@ -2,9 +2,12 @@
  * chatsync/entry.js — ChatSync 拓展入口
  *
  * 职责只有三件事：
- *   1. 启停时加载 / 丢弃 `config/chatsync.json`（规则）与用户开关状态；
+ *   1. 启停时加载 / 丢弃 `config/chatsync.json`（规则）；
  *   2. 订阅 / 退订 `neonaic:message`；
  *   3. 把「当前配置」放进 runtime，供 listener 与命令读取。
+ *
+ * 用户开关不在这里：它就是 `chatsync.flag.<flag>` 权限，由 PermissionServer 持久化
+ * 到 `config/saves/permissions.json`，本拓展不另存状态。
  *
  * 实际的匹配与发送在 `router.js` / `listener.js`，命令在 `commands.js`。
  *
@@ -19,7 +22,6 @@ import { chatsyncConfig } from './config.js';
 import { chatsyncGuard } from './guard.js';
 import { ChatSyncListener } from './listener.js';
 import { chatsyncRuntime } from './runtime.js';
-import { chatsyncState } from './state.js';
 // 命令靠 import 副作用自注册（与项目其余拓展一致）；删掉这行会让 `chatsync` 命令静默消失
 import './commands.js';
 
@@ -46,8 +48,6 @@ export async function onEnable(_extCtx) {
   const logger = getLogger().ext;
   const cfg = chatsyncConfig.loadConfig();
   chatsyncRuntime.set(cfg);
-  // 用户可能在拓展停用期间手工改过状态文件
-  chatsyncState.reload();
   chatsyncGuard.reset();
 
   neonaicEventBus.addEventListener(NeonaicMessageEvent.EVENT_TYPE, ChatSyncListener);
@@ -66,7 +66,6 @@ export async function onEnable(_extCtx) {
  */
 export async function onDisable() {
   neonaicEventBus.removeEventListener(NeonaicMessageEvent.EVENT_TYPE, ChatSyncListener);
-  chatsyncState.save();
   chatsyncGuard.reset();
   chatsyncRuntime.clear();
   getLogger().ext.info('[chatsync] 已停用');

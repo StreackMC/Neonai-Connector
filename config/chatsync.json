@@ -1,7 +1,8 @@
 // ChatSync 拓展配置文件
 //
-// 本文件由拓展**只读**：运行时开关存在 config/saves/chatsync-state.json，
-// 用 `chatsync on/off` 修改，不会回头重写这里（所以注释可以放心写）。
+// 本文件由拓展**只读**：用户的开关就是权限 `chatsync.flag.<flag>`，
+// 由 PermissionServer 存在 config/saves/permissions.json（命令 `chatsync on/off/reset`
+// 或 `permission set` 改它），不会回头重写这里（所以注释可以放心写）。
 //
 // ⚠️ 转发规则里出现的群/频道标识必须写全，且只能指向**一个**平台实例：
 //    qqbot  → qGRP#<群号>@<机器人ID> / qUSR#<QQ号>@<机器人ID>
@@ -43,18 +44,20 @@
     //     "%msg%",
     //     "—— %username%",
     //   ],
-    //   // 规则应用条件
-    //   "with": {
-    //     // 规则组名：同名的多条规则共享一个开关
-    //     // 对应权限 chatsync.flag.<flag>，未设置视为「有权限」，设为 false 可精确封禁某人
-    //     "flag": "qq2mc",
-    //     // 额外需要的权限（外层 AND、内层 OR；空数组 = 无要求）
-    //     "permission": [],
-    //     // 是否允许用户用 `chatsync on/off` 自己开关本规则组
-    //     "allow_changed_by_user": true,
-    //     // 用户从未设置过时的默认值
-    //     "default": true,
-    //   },
+  //   // 规则应用条件
+  //   "with": {
+  //     // 规则组名：同名的多条规则共享一个开关。
+  //     // 对应权限 chatsync.flag.<flag>——它同时是「能不能用」和「开没开」：
+  //     //   未设置 = 取下面的 default；设为 false = 关（`chatsync off` 写的就是它）。
+  //     // 管理员也可以直接 permission set <user> chatsync.flag.<flag> false 1h 临时封禁。
+  //     "flag": "qq2mc",
+  //     // 额外需要的权限（外层 AND、内层 OR；空数组 = 无要求；未授予 = 不通过）
+  //     "permission": [],
+  //     // 是否允许用户用 `chatsync on/off/reset` 自己拨动本规则组的开关
+  //     "allow_changed_by_user": true,
+  //     // chatsync.flag.<flag> 未设置时的取值（`chatsync reset` 回落到的就是它）
+  //     "default": true,
+  //   },
     // },
     //
     // // ── 反向：MC → QQ（与上面成对出现时务必保留 echoWindowMs）──────────────

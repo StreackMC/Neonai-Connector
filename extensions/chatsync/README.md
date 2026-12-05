@@ -11,10 +11,15 @@
        └─ chatsync 监听
             ├─ 过滤：自己发的 / 命令 / 回环副本
             ├─ 匹配：from.platform + from.scene + from.who（字段间 AND，字段内 OR）
-            ├─ 授权：chatsync.flag.<flag>（默认放行） + with.permission（默认拒绝）
-            ├─ 开关：用户用 `chatsync on/off` 覆盖 with.default
+            ├─ 授权：chatsync.flag.<flag>（= 规则组开关，未设置取 with.default）
+            │        + with.permission（额外要求，默认拒绝）
             └─ 渲染 format → 逐目的地 sendMsg()
 ```
+
+**开关不另存**：`chatsync on/off/reset` 改的就是 `chatsync.flag.<flag>` 这条权限，
+由 PermissionServer 持久化到 `config/saves/permissions.json`。因此
+`permission set <user> chatsync.flag.<flag> false 1h` 与 `chatsync off` 等价，
+而且自带时效；群级/全局封禁也直接落在权限的继承链上。
 
 **只有带平台实例的事件才会被处理。** `resolveReply` 在广播自己的「消息门控」事件时
 `pm` 为 `null`，同一条消息因此会出现两次；只认带 `pm` 的那条，正好完成去重。
@@ -86,9 +91,10 @@
 
 | 命令 | 说明 |
 |---|---|
-| `chatsync status` | 我与各规则组的状态 |
-| `chatsync on [flag]` | 开启（不带 flag = 全部） |
-| `chatsync off [flag]` | 关闭 |
+| `chatsync status` | 我与各规则组的状态（含来源：默认 / 手动 / 群级 / 全局） |
+| `chatsync on [flag]` | 写入 `chatsync.flag.<flag> = true`（不带 flag = 全部） |
+| `chatsync off [flag]` | 写入 `chatsync.flag.<flag> = false` |
+| `chatsync reset [flag]` | 清掉自己的设置，回落到 `with.default` |
 | `chatsync list` | 列出全部规则（管理员，需私聊） |
 | `chatsync reload` | 重新加载配置（管理员，需私聊） |
 
@@ -99,20 +105,20 @@
 
 | 权限 | 未设置时 | 作用 |
 |---|---|---|
-| `chatsync.flag.<flag>` | **允许** | 显式设为 `false` 可精确封禁某人使用该规则组 |
+| `chatsync.flag.<flag>` | 取 `with.default` | **既是使用授权，也是用户开关**；`false` = 关掉 |
 | `chatsync.admin` / `superadmin` | 拒绝 | `list` / `reload` |
 
 `with.permission` 是额外要求（外层 AND、内层 OR），叶子权限未设置视为**不具备**，
 必须显式授予。
 
-## 状态文件
+`allow_changed_by_user: false` 的规则组只允许管理员用命令拨动开关——
+这是策略，不是授权。想让某群人始终不能转发，就把开关设到群上
+（`permission set GRP#… chatsync.flag.<flag> false`）并把该项设为 `false`。
 
-用户开关存 `config/saves/chatsync-state.json`（gitignore）：
+## 状态存哪
 
-```json5
-{ "flag": { "qUSR#1@123": { "enabled": false, "at": 1730000000000 } } }
-```
-
+没有独立的 ChatSync 状态文件。用户开关就是权限，写在
+`config/saves/permissions.json`（PermissionServer 的四个层级：临时 / 永久 / 全局临时 / 全局）。
 `config/chatsync.json` 只读不写，命令不会重写它、也不会丢注释。
 
 ## 从 v2 joyous 的 `bridge.broadcast` 迁移

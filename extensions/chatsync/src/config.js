@@ -2,8 +2,9 @@
  * chatsync/config.js — 配置加载与归一化
  *
  * `config/chatsync.json` 是**手写**配置（JSON5），本模块只读不写：
- * 任何运行时状态都进 `config/saves/chatsync-state.json`（见 state.js），
- * 否则用户的注释、排布会在每次被命令改动后一起丢掉。
+ * 用户的开关就是 `chatsync.flag.<flag>` 权限，由 PermissionServer 落盘到
+ * `config/saves/permissions.json`，本拓展不另存运行时状态，
+ * 因此配置文件里的注释、排布永远不会被命令改动冲掉。
  *
  * 归一化的目的只有一个：让 listener 拿到的规则**已经填好默认值、已经剔掉垃圾项**，
  * 它只负责「匹配 → 发送」，不再做任何 `??` 兜底。
@@ -102,7 +103,9 @@ function normalizeRoute(raw, index) {
       permission: (Array.isArray(raw?.with?.permission))
         ? raw.with.permission
         : (typeof raw?.with?.permission === 'string' ? [raw.with.permission] : []),
+      // 是否允许用户用 `chatsync on/off` 自己拨动 chatsync.flag.<flag>
       allowChangedByUser: raw?.with?.allow_changed_by_user !== false,
+      // chatsync.flag.<flag> 未设置时的取值（命令 `reset` 回落到的就是它）
       defaultEnabled: raw?.with?.default !== false,
     },
   };
@@ -138,7 +141,7 @@ function readOptions(conf) {
 /**
  * @typedef {Object} ChatsyncTRoute
  * @property {number} index 在配置文件里的下标
- * @property {string} flag 规则组名（对应权限 `chatsync.flag.<flag>`）
+ * @property {string} flag 规则组名（对应权限 `chatsync.flag.<flag>`：既是使用授权，也是用户开关）
  * @property {{ platform: string[], scene: string[], who: string[] }} from
  * @property {Array<{ platforms: string[], wheres: string[], valid: boolean }>} to
  * @property {string[]} format

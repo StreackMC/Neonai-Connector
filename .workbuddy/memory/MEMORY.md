@@ -75,9 +75,10 @@
 
 ## ChatSync（`extensions/chatsync/`）
 - **定位**：通用的跨平台聊天转发。平台只负责广播 `neonaic:message`（带 `pm`），本拓展负责过滤、匹配、渲染、发送；qqbot 群消息与 joyous3 全部 MC 聊天已接好。
-- **配置**：`config/chatsync.json`（**只读**，命令不重写它）；`route[]` 含 `from{platform,scene,who}` / `to[{platform,where}]` / `format[]` / `with{flag,permission,allow_changed_by_user,default}`；全局 `options{ignoreCommands,echoWindowMs,maxLength}`。用户开关在 `config/saves/chatsync-state.json`。
+- **配置**：`config/chatsync.json`（**只读**，命令不重写它）；`route[]` 含 `from{platform,scene,who}` / `to[{platform,where}]` / `format[]` / `with{flag,permission,allow_changed_by_user,default}`；全局 `options{ignoreCommands,echoWindowMs,maxLength}`。
+- **开关就是权限，不另存状态**：`chatsync.flag.<flag>` 一条权限同时充当「使用授权」与「用户开关」（未设置取 `with.default`）。`chatsync on/off` = `setPermission` true/false，`reset` = 清掉自己的临时+永久 → PermissionServer 落 `config/saves/permissions.json`。群级/全局封禁直接落在执行者链上；管理员 `permission set <user> … 1h` 自带时效。
 - **匹配**：`chore.match`（`*` `?` `!`，反选优先）；`from` 三项 AND、字段内 OR；**所有命中规则都生效**。`from.platform` 同时匹配 Profile 名与平台类型。
 - **目的地必须唯一落在 1 个平台**：`where` 的 code 只对特定平台有意义，0 个/多个匹配都跳过并告警一次（`platform:["*"]` 在多平台下几乎必然歧义）。`to`/`where` 都支持数组。
-- **权限**：`chatsync.flag.<flag>` **未设置视为允许**（显式 false 才封禁）；`with.permission` 未设置视为拒绝；`list`/`reload` 需 `[[superadmin, chatsync.admin]]` 且必须私聊。`allow_changed_by_user:false` 时只有管理员能改开关。
+- **权限**：`chatsync.flag.<flag>` 未设置取 `with.default`（模板 true），显式 false = 关（`chatsync off` 写它）；`with.permission` 未设置视为拒绝；`list`/`reload` 需 `[[superadmin, chatsync.admin]]` 且必须私聊。`allow_changed_by_user:false` 时只有管理员能改开关（策略，不是授权）。
 - **回环守卫**：发送成功后记 `(目标profile, where, 渲染文本)` 指纹，窗口内收到同指纹即丢弃（默认 30s，内存态）。私聊目的地指纹对不上（无场景 code）。
-- **命令**：`chatsync status|on|off|list|reload`，别名 `cs`。裸名 `chatsync` 可能被 `joyous:chatsync` 抢占 —— `cs` / `chatsync:chatsync` 始终可用。
+- **命令**：`chatsync status|on|off|reset|list|reload`，别名 `cs`。裸名 `chatsync` 可能被 `joyous:chatsync` 抢占 —— `cs` / `chatsync:chatsync` 始终可用。

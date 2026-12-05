@@ -23,7 +23,6 @@ import { chatsyncFormat } from './format.js';
 import { chatsyncGuard } from './guard.js';
 import { chatsyncRouter } from './router.js';
 import { chatsyncRuntime } from './runtime.js';
-import { chatsyncState } from './state.js';
 
 /** 截断后缀；为了让接收方知道内容不完整 */
 const TRUNCATED_SUFFIX = '…（内容过长，已截断）';
@@ -179,9 +178,9 @@ export function ChatSyncListener(event) {
       return;
     }
 
+    // 开关与授权是同一个权限（`chatsync.flag.<flag>`），一次判定即可
     const routes = chatsyncRouter.matchRoutes(cfg.routes, ctx)
-      .filter((route) => chatsyncRouter.isPermitted(route, ctx.chain))
-      .filter((route) => chatsyncState.isEnabled(route.flag, ctx.sender, route.with.defaultEnabled));
+      .filter((route) => chatsyncRouter.isPermitted(route, ctx.chain));
     if (!routes.length) return;
 
     void dispatch(cfg, ctx, routes).catch((err) => {

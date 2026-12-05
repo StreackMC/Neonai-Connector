@@ -75,7 +75,8 @@
 - **只处理带 `pm` 的 `neonaic:message`**：`resolveReply` 自己分发的那条 `pm=null`（消息门控）会被跳过，同一条消息因此不会转发两次。qqbot 目前只有「群聊非 @」会带 `pm` 广播；私聊与 @ 消息没有入站事件。
 - **`chore.match(inputs, rules)`**：`*` 任意长、`?` 单字符、`!` 反选且**反选优先**；`inputs` 是候选集（返回 Set），`rules` 里同时给 `*` 与 `!x` 等同于「全部减 x」。`from.platform` 拿 `[profile, type]` 当候选 → 写类型名可覆盖该类型全部实例。
 - **目的地唯一性**：`resolveDestinations` 返回 `empty/none/ambiguous` 三种失败；`warnOnce` 按 `route.index:destIndex` 只告警一次（跨 reload 不会重置）。
-- **开关存储**：`config/saves/chatsync-state.json`，键 `flag.user` —— 两段都做 `\.` 转义（`NeonaicConfig` 点号是嵌套分隔符）。用 `WRITE_MODES.INERTIA` + 显式 `save()`，避免每条命令写盘。
+- **开关 = 权限**：`chatsync.flag.<flag>` 未设置 → 取 `with.default`；命令只写权限，没有状态文件。⚠️ `getSinglePermissionStatus(user, perm)` 的四层里后两层是**全局**的 ⇒ 单个用户也可能返回 `scope:'global'`；判断「是不是自己的设置」必须同时看 `scope === 'user' && who === user`，只看 `who` 会把全局项误认成用户项。
+- **状态来源展示**：按执行者链顺序逐个调 `getSinglePermissionStatus`，第一个非 `unset` 即生效项（`explicitState`），末尾补 `*` 与 `checkPermission` 的链式兜底一致。
 - **回环指纹**：`profile \u0001 scene \u0001 折叠空白后的文本`；记录用 `where`，检查用 `scenesForMatch`（无场景时是 `'private'`）⇒ 私聊目的地对不上，仅群/频道有效。
 - **`%time_<格式>%` 必须先替换**：否则 `%time_YYYY-MM-DD%` 里的 `%` 会被通用占位符正则当成未知记号。`%%` 用 `\u0000` 暂存后再还原。
 - **命令裸名风险**：`joyous:chatsync` 先注册会占据裸名 `chatsync`；本拓展的 `cs` 别名与 `chatsync:chatsync` 仍然可用（已实测）。
