@@ -129,7 +129,7 @@ async function bootstrap() {
   getLogger().platM.debug(`初始化平台管理器`);
   // 初始化平台管理器（单例）
   new PlatformManager({
-    configPath: resolve(ROOT_PATH, 'secret.json'),
+    configPath: resolve(ROOT_PATH, 'config', 'secret.json'),
     logger: getLogger(),
   });
 

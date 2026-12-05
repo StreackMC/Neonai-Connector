@@ -17,7 +17,7 @@ import { NeonaicConfig } from '#src/utils/NeonaicConfig.js';
 const CONFIG_PATHS = Object.freeze({
   app: './package.json',
   main: './config/main.json',
-  secret: './secret.json',
+  secret: './config/secret.json',
 });
 
 /** @type {Map<string, import('#src/utils/NeonaicConfig.js').NeonaicConfig>} */

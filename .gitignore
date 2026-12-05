@@ -5,8 +5,7 @@
 .neonai.pid
 
 # SECRET
-secret.json
-config/prompts
+config/
 
 # Logs
 logs

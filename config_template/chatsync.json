@@ -1,0 +1,87 @@
+// ChatSync 拓展配置文件
+//
+// 本文件由拓展**只读**：用户的开关就是权限 `chatsync.flag.<flag>`，
+// 由 PermissionServer 存在 config/saves/permissions.json（命令 `chatsync on/off/reset`
+// 或 `permission set` 改它），不会回头重写这里（所以注释可以放心写）。
+//
+// ⚠️ 转发规则里出现的群/频道标识必须写全，且只能指向**一个**平台实例：
+//    qqbot  → qGRP#<群号>@<机器人ID> / qUSR#<QQ号>@<机器人ID>
+//    joyous → jGRP#<频道>@<profile> / jUSR#<uuid>@<profile>
+//    `to.platform` 匹配到多个平台时该目标会被跳过（where 里的 code 只对特定平台有意义，
+//    猜错会把消息发进不存在的群），日志会给出一次告警。
+{
+  // 全局选项（都可以省略）
+  "options": {
+    // 以命令前缀开头的消息不转发（默认 true）
+    "ignoreCommands": true,
+    // 回环守卫窗口（毫秒）：自己刚发出去的消息在该窗口内收到，视为回显并丢弃
+    "echoWindowMs": 30000,
+    // 单条转发文本的最大长度（字符），超出部分截断
+    "maxLength": 4000,
+  },
+
+  // 路由规则集：**所有**命中的规则都会生效（同一条消息可以转发到多个地方）
+  "route": [
+    {
+      // 消息来源
+      "from": {
+        // Profile 名（secret.json.platforms[].name）或平台类型（如 "qqbot"）
+        // 支持 * ? 与 ! 反选；匹配到多个 Profile 是允许的（那就是多个来源）
+        "platform": ["qqbot-main"],
+        // 场景：群/频道 code 列表。私聊没有场景 code，写 "private" 即可匹配
+        "scene": ["qGRP#123456@10000"],
+        // 发送者：执行者链第一项。常见用法是排除机器人自己或某个刷屏用户
+        "who": ["*", "!qUSR#10001@10000"],
+      },
+      // 消息去向：可以是单个对象，也可以是数组（多目的地）
+      "to": [
+        { "platform": ["joyous3"], "where": ["jGRP#main@joyous3"] },
+      ],
+      // 发送格式：数组按行拼接。可用占位符见下
+      "format": [
+        "Neonaic-ChatSync",
+        "%msg%",
+        "—— %username%",
+      ],
+    // 规则应用条件
+    "with": {
+      // 规则组名：同名的多条规则共享一个开关。
+      // 对应权限 chatsync.flag.<flag>——它同时是「能不能用」和「开没开」：
+      //   未设置 = 取下面的 default；设为 false = 关（`chatsync off` 写的就是它）。
+      // 管理员也可以直接 permission set <user> chatsync.flag.<flag> false 1h 临时封禁。
+      "flag": "qq2mc",
+      // 额外需要的权限（外层 AND、内层 OR；空数组 = 无要求；未授予 = 不通过）
+      "permission": [],
+      // 是否允许用户用 `chatsync on/off/reset` 自己拨动本规则组的开关
+      "allow_changed_by_user": true,
+      // chatsync.flag.<flag> 未设置时的取值（`chatsync reset` 回落到的就是它）
+      "default": true,
+    },
+    },
+    
+    // ── 反向：MC → QQ（与上面成对出现时务必保留 echoWindowMs）──────────────
+    {
+      "from": {
+        "platform": ["joyous3"],
+        "scene": ["jGRP#main@joyous3"],
+        "who": ["*"],
+      },
+      "to": [{ "platform": ["qqbot-main"], "where": ["qGRP#123456@10000"] }],
+      "format": ["[MC] %username%: %msg%"],
+      "with": { "flag": "mc2qq" },
+    },
+  ],
+}
+
+// 格式占位符：
+//   %msg%        消息正文
+//   %username%   发送者可读名（config/saves/identities.json 里查不到时退化为 id）
+//   %usernick%   发送者偏好称呼（pronoun → name → id）
+//   %userid%     发送者的原始 code，调试用
+//   %scene%      场景 code（群/频道；私聊为空）
+//   %platform%   来源 Profile 名
+//   %flag%       规则组名
+//   %time%       消息时间，默认 YYYY-MM-DD HH:mm:ss
+//   %time_<格式>% 自定义时间格式，支持 YYYY YY MM M DD D HH H mm m ss s SSS
+//   %%           一个字面量 %
+//   未知占位符原样保留。
