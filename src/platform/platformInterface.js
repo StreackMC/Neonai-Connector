@@ -72,7 +72,7 @@ export class NeonaiPlatform extends NeonaicNewable {
   /**
    * 发送消息
    * @param {string} user 用户标识
-   * @param {...*} msg 消息，自动转文本
+   * @param {...import('#src/message/messageFragment.js').NeonaicTValidMessage} msg 消息，自动转文本
    */
   sendMsg(user, ...msg) {
     throw new NeonaicUnsupportedOperationError(`Platform "${this.type}" 未实现 sendMsg()`);
