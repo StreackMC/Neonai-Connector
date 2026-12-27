@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 
 import z from 'zod';
 
-import { neonaicAI } from '#src/message/ai.js';
+import { neonaicAI } from "#src/ai/index.js";
 import { neonaicPermissionServer } from '#src/command/permissionServer.js';
 import { getLogger } from '#src/logger/Logger.js';
 

@@ -1,7 +1,7 @@
 import { neonaicCommandInterface } from "#src/command/commandInterface.js";
 import { neonaicCommandServer } from "#src/command/commandServer.js";
 import { neonaicPermissionServer } from "#src/command/permissionServer.js";
-import { neonaicAI } from "#src/message/ai.js";
+import { neonaicAI } from "#src/ai/index.js";
 import * as frag from "#src/message/messageFragment.js";
 import { neonaicConfManager } from "#src/system/confManager.js";
 import { neonaicLifeCycleManager } from "#src/system/lifeCycleManager.js";

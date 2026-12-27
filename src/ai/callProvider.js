@@ -73,16 +73,73 @@ function plainTextOf(content) {
 }
 
 /**
+ * 把会话历史展开成多轮 messages。
+ * - 历史轮**不带**背景块（只存「说话人名：正文」与 assistant 回复）；
+ * - 群聊历史每条 user 带「说话人名：」前缀；私聊可不带人名；
+ * - assistant 历史只保留正文。
+ *
+ * @param {Array<{role?:string, speaker?:string, text?:string}>} history
+ * @param {string|null} scope 会话 scope（`dm:…` / `group:…`）
+ * @returns {Array<{role:'user'|'assistant', content:string}>}
+ */
+function buildHistoryMessages(history, scope) {
+  if (!Array.isArray(history) || !history.length) return [];
+  const isGroup = typeof scope === 'string' && scope.startsWith('group:');
+  const messages = [];
+  for (const item of history) {
+    const text = parseString(item?.text ?? '').trim();
+    if (!text) continue;
+    if (item?.role === 'assistant') {
+      messages.push({ role: 'assistant', content: text });
+      continue;
+    }
+    const speaker = parseString(item?.speaker ?? '').trim();
+    const content = isGroup ? `${speaker || '某位用户'}：${text}` : text;
+    messages.push({ role: 'user', content });
+  }
+  return messages;
+}
+
+/**
+ * 读取 AI SDK 返回的 token 用量（兼容 generateText / streamText 与 provider 原始字段）。
+ * @param {object} result generateText / streamText 的返回结果
+ * @returns {Promise<{input?: number, output?: number, total?: number, cacheRead?: number, cacheWrite?: number}|null>}
+ */
+async function readUsage(result) {
+  try {
+    const usage = await (result?.totalUsage ?? result?.usage);
+    if (!usage || typeof usage !== 'object') return null;
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+    const input = num(usage.inputTokens) ?? num(usage.promptTokens);
+    const output = num(usage.outputTokens) ?? num(usage.completionTokens);
+    const total = num(usage.totalTokens) ?? ((input ?? 0) + (output ?? 0) || undefined);
+    const raw = usage.raw && typeof usage.raw === 'object' ? usage.raw : {};
+    const cacheRead = num(usage.inputTokenDetails?.cacheReadTokens)
+      ?? num(usage.cachedInputTokens)
+      ?? num(raw.prompt_tokens_details?.cached_tokens)
+      ?? num(raw.prompt_cache_hit_tokens);
+    const cacheWrite = num(usage.inputTokenDetails?.cacheWriteTokens)
+      ?? num(raw.prompt_cache_miss_tokens);
+    return { input, output, total, cacheRead, cacheWrite };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 调用单个 AI Profile 获取回复。
  * @param {object} provider oai 配置项
  * @param {string|Array<object>} userMessage 纯文本，或 AI SDK 消息内容片段数组
  * @param {(import('./toolRegistry.js').NeonaicTAIToolDef|null|undefined)[]} [overrideAITool] 要叠加的 AI 工具，将临时覆写已有 AI 工具
  * @param {String|null} overridePrompt 要覆写提示词吗
  * @param {NeonaicCommandContext} ctx 
+ * @param {object} [options]
+ * @param {Array<object>} [options.history] 会话历史条目（`{ts, role, speaker, text}`）
+ * @param {string|null} [options.scope] 会话 scope（用于判断群聊是否给历史 user 加说话人名）
  * @returns {Promise<string>}
  * @internalApi
  */
-async function callProvider(provider, userMessage, overrideAITool = [], overridePrompt = null, ctx = new NeonaicCommandContext()) {
+async function callProvider(provider, userMessage, overrideAITool = [], overridePrompt = null, ctx = new NeonaicCommandContext(), options = {}) {
   const systemPrompt = (typeof overridePrompt === 'string' && overridePrompt)
     ? overridePrompt
     : neonaicAIPrompt.loadSystemPrompt(provider.prompt);
@@ -166,7 +223,9 @@ async function callProvider(provider, userMessage, overrideAITool = [], override
   };
   const toolNames = Object.keys(tools);
 
+  const historyMessages = buildHistoryMessages(options?.history, options?.scope ?? null);
   const messages = [
+    ...historyMessages,
     { role: 'user', content: userMessage },
   ];
 
@@ -182,7 +241,7 @@ async function callProvider(provider, userMessage, overrideAITool = [], override
   const injectedCount = injectedTools.length;
   const mediaCount = Array.isArray(userMessage) ? userMessage.filter((p) => p?.type === 'file').length : 0;
   getLogger().tool.info(
-    `${SESSION_ID} → ${provider.name}: ${provider.address}#${provider.model} (${endpoint}${provider.stream ? ', stream' : ''}, ${toolNames.length} tools${providerCount ? ` 含 provider ${providerCount}` : ''}${extraCount ? ` 含临时 ${extraCount}` : ''}${injectedCount ? ` + 注入 ${injectedCount}` : ''}, maxToolcall=${maxToolcall}${mediaCount ? `, ${mediaCount} media` : ''})`,
+    `${SESSION_ID} → ${provider.name}: ${provider.address}#${provider.model} (${endpoint}${provider.stream ? ', stream' : ''}, ${toolNames.length} tools${providerCount ? ` 含 provider ${providerCount}` : ''}${extraCount ? ` 含临时 ${extraCount}` : ''}${injectedCount ? ` + 注入 ${injectedCount}` : ''}, maxToolcall=${maxToolcall}${historyMessages.length ? `, 历史 ${historyMessages.length}` : ''}${mediaCount ? `, ${mediaCount} media` : ''})`,
   );
 
   const common = {
@@ -224,11 +283,29 @@ async function callProvider(provider, userMessage, overrideAITool = [], override
 
   const reply = (await result.text) ?? '';
   getLogger().tool.info(`${SESSION_ID} ← ${provider.name}: ${reply.length} 字符`);
-  return (reply.length == 0) ? `“（${neonaicConfManager.getBotName()}”点了点头，并没有说什么）` : reply;
+
+  // 观测：token 用量与 prompt caching 命中（provider 返回时记录，缺失时静默跳过）
+  const usage = await readUsage(result);
+  if (usage) {
+    const parts = [];
+    if (usage.input !== undefined) parts.push(`in=${usage.input}`);
+    if (usage.output !== undefined) parts.push(`out=${usage.output}`);
+    if (usage.total !== undefined) parts.push(`total=${usage.total}`);
+    if (usage.cacheRead !== undefined) {
+      const pct = usage.input ? ` (${Math.round((usage.cacheRead / usage.input) * 100)}%)` : '';
+      parts.push(`cacheRead=${usage.cacheRead}${pct}`);
+    }
+    if (usage.cacheWrite !== undefined) parts.push(`cacheWrite=${usage.cacheWrite}`);
+    if (parts.length) getLogger().tool.info(`${SESSION_ID} ∑ ${provider.name} usage: ${parts.join(' ')}`);
+  }
+
+  return (reply.length == 0) ? `（“${neonaicConfManager.getBotName()}”点了点头，并没有说什么）` : reply;
 }
 
 export const neonaicAICallProvider = {
   buildToolSet,
   plainTextOf,
+  buildHistoryMessages,
+  readUsage,
   callProvider,
 };

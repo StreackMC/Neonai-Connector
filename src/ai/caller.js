@@ -67,6 +67,36 @@ function resolveSpeaker(speaker, caller) {
   return neonaicUserDirectory.describe(caller);
 }
 
+/**
+ * 把 `speaker` 选项解析成本轮 user 前缀（背景块，以 `\n\n` 结尾）。
+ * 语义与 {@link resolveSpeaker} 对应，区别是渲染成可直接拼在正文前的块：
+ *   - `undefined` → 用 `caller` 链查名录，渲染身份与场景
+ *   - `string`    → 作为背景事实句
+ *   - `object`    → 结构化 `{ name, callName?, pronoun?, note? }`；场景由 `caller` 查名录补齐
+ *   - `null` / `false` → 明确不投递身份（返回空串）
+ * @param {string|object|null|undefined} speaker
+ * @param {string|string[]|undefined} caller 执行者链
+ * @param {object} [options] 透传给 `userDirectory.renderBlock` 的渲染选项（memories / memoryCue / instruction 等）
+ * @returns {string} 空串表示无前缀（零前缀）
+ */
+function resolvePrefix(speaker, caller, options = {}) {
+  if (speaker === null || speaker === false) return '';
+  if (typeof speaker === 'string') {
+    const text = neonaicUserDirectory.sanitizeField(speaker, 120);
+    return text ? neonaicUserDirectory.renderBlock([], { ...options, extraFacts: [text] }) : '';
+  }
+  if (speaker && typeof speaker === 'object' && !Array.isArray(speaker)) {
+    const entry = neonaicUserDirectory.normalizeEntry(speaker);
+    if (!entry) return '';
+    const list = Array.isArray(caller) ? caller : (caller == null ? [] : [caller]);
+    const scenes = list.slice(1)
+      .map((code) => ({ code, entry: neonaicUserDirectory.get(code) }))
+      .filter((item) => item.entry);
+    return neonaicUserDirectory.renderBlock({ speaker: { code: list[0] ?? null, entry }, scenes }, options);
+  }
+  return neonaicUserDirectory.renderBlock(caller, options);
+}
+
 /** `caller` 弃用提示只记一次：它可能被每轮对话触发，重复刷屏没有意义 */
 let _callerDeprecationWarned = false;
 
@@ -109,6 +139,7 @@ export const neonaicAICaller = {
   AI_BAN_PERMISSION,
   isAIBanned,
   resolveSpeaker,
+  resolvePrefix,
   warnCallerDeprecatedOnce,
   toCommandContext,
 };

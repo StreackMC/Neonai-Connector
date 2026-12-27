@@ -9,7 +9,9 @@ import { NeonaicCommandContext, neonaicCommandServer } from '#src/command/comman
 import { neonaicPermissionServer } from '#src/command/permissionServer.js';
 import { NeonaicMessageEvent } from '#src/event/neonaicEventInterface.js';
 import { getLogger } from '#src/logger/Logger.js';
-import { neonaicAI } from '#src/message/ai.js';
+import { neonaicAI } from "#src/ai/index.js";
+import { neonaicAIMemoryExtractor } from '#src/ai/memoryExtractor.js';
+import { neonaicConversationStore } from '#src/message/conversationStore.js';
 import { NeonaicMessage } from '#src/message/messageFragment.js';
 import { neonaicConfManager } from '#src/system/confManager.js';
 import { neonaicChore, parseString } from '#src/utils/chore.js';
@@ -168,8 +170,43 @@ async function resolveReply(msg, options) {
     status: 'PERMISSION_OF_AI_DENIED'
   };
   try {
+    const askContext = config.resolveCommandWith;
+    const executor = askContext?.executor;
+    const conversationEnabled = neonaicConversationStore.isEnabled();
+    const scope = conversationEnabled ? neonaicConversationStore.scopeOf(executor) : null;
+
+    const runTurn = async () => {
+      const replyText = stripAnsi(await neonaicAI.askAI(message, {
+        AIlist: config.AIlist,
+        context: askContext,
+        conversation: true,
+      })).trim();
+      if (scope) {
+        let recorded = false;
+        try {
+          recorded = neonaicConversationStore.recordTurn(scope, {
+            userId: Array.isArray(executor) ? executor[0] : undefined,
+            userMessage: message,
+            assistantText: replyText,
+          });
+        } catch (recordError) {
+          getLogger().tool.warn('[msgIn] 记录会话上下文失败:', recordError);
+        }
+        // 可选兜底：每 N 轮私聊异步抽取候选记忆（默认关闭；不阻塞本轮回复）
+        if (recorded && scope.startsWith('dm:') && Array.isArray(executor) && executor[0]) {
+          neonaicAIMemoryExtractor.afterPrivateTurn({ code: executor[0], scope });
+        }
+      }
+      return replyText;
+    };
+
+    /** 同 scope 并发消息串行化：保证历史读取与轮次写入不错序 */
+    const replyText = scope
+      ? await neonaicConversationStore.runExclusive(scope, runTurn)
+      : await runTurn();
+
     return {
-      text: new NeonaicMessage(stripAnsi(await neonaicAI.askAI(message, { AIlist: config.AIlist, context: config.resolveCommandWith })).trim()),
+      text: new NeonaicMessage(replyText),
       failed: false,
       status: 'SUCCESS'
     };
