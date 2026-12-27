@@ -10,12 +10,15 @@ import z from 'zod';
 import { getLogger } from '#src/logger/Logger.js';
 import { neonaicConversationStore } from '#src/message/conversationStore.js';
 import { NeonaicMessage } from '#src/message/messageFragment.js';
+import { neonaicUserMemory } from '#src/message/userMemory.js';
 import { neonaicConfManager } from '#src/system/confManager.js';
 import { neonaicChore, parseString } from '#src/utils/chore.js';
 import { NeonaicIllegalArgumentError, NeonaicIllegalStateError, NeonaicNetworkError } from '#src/utils/NeonaicNewableError.js';
 import { neonaicAICallProvider } from './callProvider.js';
 import { neonaicAICaller } from './caller.js';
 import { neonaicAIMultimodal } from './multimodal.js';
+import { neonaicAIPromptPrefix } from './promptPrefix.js';
+import { neonaicAIRememberTool } from './rememberTool.js';
 import { neonaicAIToolPattern } from './toolPattern.js';
 
 /**
@@ -87,7 +90,11 @@ async function askAI(userMessage, options) {
   const delivery = resolveSpeakerDelivery();
   let speakerPrefix = '';
   if (delivery === 'prompt') {
-    speakerPrefix = neonaicAICaller.resolvePrefix(conf.speaker, ctx.executor);
+    speakerPrefix = neonaicAIPromptPrefix.build({
+      speaker: conf.speaker,
+      executor: ctx.executor,
+      privateExecutor: ctx.privateExecutor,
+    });
   } else if (delivery === 'tool') {
     const speakerText = neonaicAICaller.resolveSpeaker(conf.speaker, ctx.executor);
     if (speakerText) {
@@ -100,6 +107,12 @@ async function askAI(userMessage, options) {
         execute: async () => speakerText,
       });
     }
+  }
+
+  // 长期记忆写入工具：私聊 + 记忆启用 + 非「不投递身份」轮次时强制注入
+  // （走 overrideAITool，不吃 provider.tools 白名单；群聊不注入）。
+  if (conf.speaker !== null && conf.speaker !== false && ctx.privateExecutor && neonaicUserMemory.isEnabled()) {
+    conf.overrideAITool.push(neonaicAIRememberTool.createRememberTool());
   }
 
   // 搜索可用的 AI Profile
