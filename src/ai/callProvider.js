@@ -299,7 +299,7 @@ async function callProvider(provider, userMessage, overrideAITool = [], override
     if (parts.length) getLogger().tool.info(`${SESSION_ID} ∑ ${provider.name} usage: ${parts.join(' ')}`);
   }
 
-  return (reply.length == 0) ? `“（${neonaicConfManager.getBotName()}”点了点头，并没有说什么）` : reply;
+  return (reply.length == 0) ? `（“${neonaicConfManager.getBotName()}”点了点头，并没有说什么）` : reply;
 }
 
 export const neonaicAICallProvider = {
