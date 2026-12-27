@@ -18,13 +18,29 @@ import { neonaicAIMultimodal } from './multimodal.js';
 import { neonaicAIToolPattern } from './toolPattern.js';
 
 /**
+ * 解析身份投递方式（`config/main.json` 的 `ai.speakerDelivery`）。
+ * - `prompt`（默认）：拼进本轮 user 开头，模型不用调工具也知道
+ * - `tool`：旧行为，挂临时工具 `neonaic:speaker`（逃生口）
+ * - `off`：完全不投递身份
+ * @returns {'prompt'|'tool'|'off'}
+ */
+function resolveSpeakerDelivery() {
+  const raw = parseString(
+    neonaicConfManager.getConfig(neonaicConfManager.CONFIG_PATHS.main).getString('ai.speakerDelivery', 'prompt'),
+  ).trim().toLowerCase();
+  if (raw === 'prompt' || raw === 'tool' || raw === 'off') return raw;
+  getLogger().tool.warn(`[ai] 未知的 ai.speakerDelivery "${raw}"，已回退为 prompt`);
+  return 'prompt';
+}
+
+/**
  * @param {string|NeonaicMessage|NeonaicMessageFragment|NeonaicMessageFragment[]|string[]} userMessage 用户传入消息或输入提示词
  * @param {object} options 选项
  * @param {string|string[]} [options.AIlist] 允许的 AI Profile 列表：`"*"` 全部、`"!name"` 排除（排除优先）
  * @param {NeonaicCommandContext|{executor?: string|string[], privateExecutor?: boolean}} [options.context] 本轮命令上下文；与 `caller` 互斥
  * @param {string|string[]|null|undefined} [options.caller] 调用者标识（执行者链），用于封禁检查与身份解析
  * @deprecated `options.caller` 已弃用，请改用 `options.context`；仅在未提供 `context` 时作为兼容垫片，`privateExecutor` 固定为 false
- * @param {string|object|null} [options.speaker] 向模型描述「当前对话者是谁」的方式，见 {@link resolveSpeaker}
+ * @param {string|object|null} [options.speaker] 向模型描述「当前对话者是谁」的方式，见 {@link resolveSpeaker} / {@link resolvePrefix}
  * @param {boolean} [options.preprocessWilling] 是否接受优化提示词，是否生效取决于用户配置
  * @param {import('./toolRegistry.js').NeonaicTAIToolDef[]|import('./toolRegistry.js').NeonaicTAIToolDef} [options.overrideAITool] 要叠加的 AI 工具，将临时覆写已有 AI 工具
  * @param {String} [options.overridePrompt] 存在此字符串将覆写 AI Profile 的提示词
@@ -59,24 +75,27 @@ async function askAI(userMessage, options) {
   // 避免这里和 callProvider 各写一套规整规则、日后漂移。
   if (!Array.isArray(conf.overrideAITool)) conf.overrideAITool = [conf.overrideAITool];
 
-  // 身份投递：把「当前对话者是谁」注册成一个**临时 AI 工具**，由模型按需调用。
-  //
-  // 为什么走工具而不是拼进提示词：
-  //   1. 不污染 system prompt，不影响提示词缓存（前缀稳定 ⇒ 计费与命中都更友好）；
-  //   2. 复用既有的 overrideAITool 通道，不新增参数管线；
-  //   3. 职责清晰 —— 身份是「可查询的事实」，而不是每轮都必须塞给模型的上下文。
-  // 代价：模型不问就不知道。若某些场景希望「不用说也知道」，调用方改传 `speaker: '…'`
-  // 并自行拼进消息，或后续再加一个显式的注入开关。
-  const speakerText = neonaicAICaller.resolveSpeaker(conf.speaker, ctx.executor);
-  if (speakerText) {
-    conf.overrideAITool.push({
-      namespace: 'neonaic',
-      name: 'speaker',
-      description: '查询当前与你对话的人是谁。'
-        + '返回本地名录中登记的可读身份（昵称、称呼偏好等）；名录未登记时会如实说明。',
-      inputSchema: z.object({}),
-      execute: async () => speakerText,
-    });
+  // 身份投递（config/main.json → ai.speakerDelivery，默认 prompt）：
+  //   - prompt：渲染成背景块拼在本轮 user 最前（不动 system，prompt 缓存前缀稳定）；
+  //   - tool：旧行为，挂临时工具 neonaic:speaker，模型按需调用；
+  //   - off：不投递身份。
+  // `speaker: null` 表示明确不投递（提示词优化等非对话轮次），三种模式下都生效。
+  const delivery = resolveSpeakerDelivery();
+  let speakerPrefix = '';
+  if (delivery === 'prompt') {
+    speakerPrefix = neonaicAICaller.resolvePrefix(conf.speaker, ctx.executor);
+  } else if (delivery === 'tool') {
+    const speakerText = neonaicAICaller.resolveSpeaker(conf.speaker, ctx.executor);
+    if (speakerText) {
+      conf.overrideAITool.push({
+        namespace: 'neonaic',
+        name: 'speaker',
+        description: '查询当前与你对话的人是谁。'
+          + '返回本地名录中登记的可读身份（昵称、称呼偏好等）；名录未登记时会如实说明。',
+        inputSchema: z.object({}),
+        execute: async () => speakerText,
+      });
+    }
   }
 
   // 搜索可用的 AI Profile
@@ -113,7 +132,7 @@ async function askAI(userMessage, options) {
       optimizedText = await askAI(neonaicAIMultimodal.renderTextOnly(message), {
         AIlist: neonaicConfManager.getConfig(neonaicConfManager.CONFIG_PATHS.main).getList('ai.model2Optimize', true),
         context: ctx,
-        // 提示词优化不是对话轮次，明确不投递身份（否则会白挂一个 speaker 工具）
+        // 提示词优化不是对话轮次，明确不投递身份（也不拼背景前缀、不挂 speaker 工具）
         speaker: null,
         preprocessWilling: false, // 避免无限递归
         overridePrompt: `请将用户输入优化为更适合 LLM AI 理解的提示词，可以少量增删词语，但不得改变原意。`,
@@ -129,7 +148,7 @@ async function askAI(userMessage, options) {
     try {
       return await neonaicAICallProvider.callProvider(
         provider,
-        neonaicAIMultimodal.buildUserContent(message, provider, optimizedText),
+        neonaicAIMultimodal.buildUserContent(message, provider, optimizedText, speakerPrefix),
         conf.overrideAITool,
         conf.overridePrompt,
         ctx

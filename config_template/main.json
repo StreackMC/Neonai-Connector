@@ -16,5 +16,10 @@
     "acceptOptimizingPrompt": true,
     // 如果要优化用户输入，使用哪些 AI Profile ；设为 "*" 表示全部
     "model2Optimize": ["*"],
+    // 身份（对话者是谁）如何投递给模型：
+    //   "prompt" 拼在本轮 user 开头（默认；不动 system、prompt 缓存前缀稳定）
+    //   "tool"   挂临时工具 neonaic:speaker，由模型按需调用（旧行为）
+    //   "off"    完全不投递
+    "speakerDelivery": "prompt",
   },
 }

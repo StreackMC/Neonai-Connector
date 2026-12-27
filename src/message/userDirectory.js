@@ -19,8 +19,8 @@
  */
 
 import JSON5 from 'json5';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { getLogger } from '#src/logger/Logger.js';
@@ -29,13 +29,30 @@ import { NeonaicIllegalArgumentError } from '#src/utils/NeonaicNewableError.js';
 import { neonaicLifeCycleManager } from '#src/system/lifeCycleManager.js';
 
 const ROOT_PATH = neonaicLifeCycleManager.ROOT_PATH;
-const FILE = resolve(ROOT_PATH, 'config/saves/identities.json');
+const FILE = resolvePath(ROOT_PATH, 'config/saves/identities.json');
+
+/** 去抖落盘的延迟（毫秒） */
+const DEBOUNCE_MS = 10 * 1000;
+/** 去抖落盘的最大攒批条数：攒够这么多直接写盘，不等定时器 */
+const DEBOUNCE_MAX = 20;
+
+/** 字段长度上限（防止用户可控文本过长污染上下文） */
+const FIELD_MAX_LENGTH = Object.freeze({
+  name: 20,
+  callName: 20,
+  pronoun: 40,
+  note: 80,
+});
+
+/** 默认的 user 前缀指令句（产品语气，可在运行时以 options.instruction 覆写） */
+const DEFAULT_PREFIX_INSTRUCTION = '请依赖上文的背景内容，解决下方需求。';
 
 /**
  * 名录条目。
  * @typedef {object} DirectoryEntry
  * @property {string} name 可读名（必填）：昵称 / 群名
- * @property {string} [pronoun] 用户自己对称呼的性别偏好，自由文本（如 `'用「她」称呼'`）
+ * @property {string} [callName] 模型应当如何称呼该用户；缺省时使用 `name`
+ * @property {string} [pronoun] 用户自己对称呼的性别偏好，自由文本（如 `'她'`）
  * @property {string} [note] 补充说明（如 `'群主'`）
  */
 
@@ -44,6 +61,12 @@ const store = new Map();
 
 /** 是否已尝试从磁盘加载过 */
 let _loaded = false;
+/** 去抖写盘定时器 @type {NodeJS.Timeout|null} */
+let _saveTimer = null;
+/** 尚未落盘的改动条数 */
+let _dirtyCount = 0;
+/** 是否已把 flush 注册为关闭步骤 */
+let _closerRegistered = false;
 
 // ---- 磁盘 ----
 
@@ -73,36 +96,106 @@ function reload() {
   load();
 }
 
-/** 把内存态写回磁盘 */
-function save() {
+/** 立即把内存态写回磁盘（原子写：临时文件 + rename） */
+function writeNow() {
   const out = Object.fromEntries(store);
   // 与 permissionServer 一致：JSON.stringify 能正确转义孤立代理项与 U+2028/2029
   const json = JSON.stringify(out, null, 2)
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
-  writeFileSync(FILE, `${json}\n`, 'utf8');
+  mkdirSync(dirname(FILE), { recursive: true });
+  const tmp = `${FILE}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${json}\n`, 'utf8');
+  renameSync(tmp, FILE);
+}
+
+/** 把内存态写回磁盘（同时取消尚未触发的去抖写盘） */
+function save() {
+  if (_saveTimer) {
+    clearTimeout(_saveTimer);
+    _saveTimer = null;
+  }
+  _dirtyCount = 0;
+  writeNow();
+}
+
+/**
+ * 立即落盘尚未写入的去抖改动。
+ * @returns {boolean} 是否确实有改动被写出
+ */
+function flush() {
+  if (!_saveTimer && _dirtyCount <= 0) return false;
+  if (_saveTimer) {
+    clearTimeout(_saveTimer);
+    _saveTimer = null;
+  }
+  _dirtyCount = 0;
+  writeNow();
+  return true;
+}
+
+/**
+ * 登记一次「稍后落盘」：攒批到阈值立即写，否则最多等 {@link DEBOUNCE_MS}。
+ * 首次使用时把 {@link flush} 注册进生命周期关闭步骤，保证优雅退出不丢改动。
+ */
+function scheduleSave() {
+  _dirtyCount += 1;
+  if (_dirtyCount >= DEBOUNCE_MAX) {
+    flush();
+    return;
+  }
+  if (!_closerRegistered) {
+    _closerRegistered = true;
+    neonaicLifeCycleManager.registerCloser('user-directory', () => { flush(); });
+  }
+  if (_saveTimer) return;
+  _saveTimer = setTimeout(() => {
+    _saveTimer = null;
+    flush();
+  }, DEBOUNCE_MS);
+  _saveTimer.unref?.();
+}
+
+// ---- 清洗 ----
+
+/**
+ * 清洗单行文本：控制符/换行折叠为空格，压缩连续空白，并限制长度。
+ * @param {*} raw
+ * @param {number} maxLength
+ * @returns {string}
+ */
+function sanitizeField(raw, maxLength) {
+  const text = (typeof raw === 'string' ? raw : (raw == null ? '' : parseString(raw)))
+    .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!maxLength || text.length <= maxLength) return text;
+  return text.slice(0, maxLength).trim();
 }
 
 // ---- 归一化与渲染 ----
 
 /**
  * 归一化一个条目。字符串视为 `{ name }`；`name` 为空则视为无效。
+ * 所有可读字段都会被清洗（去换行/控制符并限长），防止用户可控文本伪造轮次或注入指令。
  * @param {string|object|null|undefined} raw
  * @returns {DirectoryEntry|null}
  */
 function normalizeEntry(raw) {
   if (typeof raw === 'string') {
-    const name = raw.trim();
+    const name = sanitizeField(raw, FIELD_MAX_LENGTH.name);
     return name ? { name } : null;
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
 
-  const name = parseString(raw.name ?? '').trim();
+  const name = sanitizeField(raw.name ?? '', FIELD_MAX_LENGTH.name);
   if (!name) return null;
 
   const entry = { name };
-  const pronoun = parseString(raw.pronoun ?? '').trim();
-  const note = parseString(raw.note ?? '').trim();
+  const callName = sanitizeField(raw.callName ?? '', FIELD_MAX_LENGTH.callName);
+  const pronoun = sanitizeField(raw.pronoun ?? '', FIELD_MAX_LENGTH.pronoun);
+  const note = sanitizeField(raw.note ?? '', FIELD_MAX_LENGTH.note);
+  if (callName) entry.callName = callName;
   if (pronoun) entry.pronoun = pronoun;
   if (note) entry.note = note;
   return entry;
@@ -165,7 +258,9 @@ function size() {
  * @param {string} code
  * @param {string|DirectoryEntry} info 可读描述；字符串等价于 `{ name }`
  * @param {object} [options]
- * @param {boolean} [options.persist=true] 是否写盘。平台侧自动登记建议传 `false`，避免每条消息写盘
+ * @param {boolean|'debounce'} [options.persist=true] 落盘方式：
+ *   `true` 立即写盘；`'debounce'` 去抖攒批落盘（平台自动登记用，最多 10 秒或 20 条flush 一次）；
+ *   `false` 只留内存
  * @param {boolean} [options.overwrite=true] 已存在时是否覆盖。自动登记建议传 `false`，以免盖掉人工设置的名字
  * @returns {DirectoryEntry} 生效后的条目
  * @throws {NeonaicIllegalArgumentError} code 为空，或 info 无法归一化出 name
@@ -182,7 +277,8 @@ function set(code, info, options = {}) {
   if (!entry) throw new NeonaicIllegalArgumentError(`用户名录条目缺少可读名（name）：${JSON.stringify(info)}`);
 
   store.set(key, entry);
-  if (persist) save();
+  if (persist === 'debounce') scheduleSave();
+  else if (persist) save();
   return entry;
 }
 
@@ -190,7 +286,7 @@ function set(code, info, options = {}) {
  * 删除一条。
  * @param {string} code
  * @param {object} [options]
- * @param {boolean} [options.persist=true]
+ * @param {boolean|'debounce'} [options.persist=true] 落盘方式，语义同 {@link set}
  * @returns {boolean} 是否确实删除了
  */
 function remove(code, options = {}) {
@@ -198,7 +294,8 @@ function remove(code, options = {}) {
   load();
   const key = parseString(code).trim();
   if (!key || !store.delete(key)) return false;
-  if (persist) save();
+  if (persist === 'debounce') scheduleSave();
+  else if (persist) save();
   return true;
 }
 
@@ -235,11 +332,102 @@ function describe(codes) {
   return composeSentence(get(list_[0]), list_.slice(1));
 }
 
+/**
+ * 结构化解析 code 链：第一个 code 视为说话者，其余视为场景；未登记的一律丢弃。
+ * @param {string|string[]|null|undefined} codes
+ * @returns {{speaker: {code: string, entry: DirectoryEntry}|null, scenes: Array<{code: string, entry: DirectoryEntry}>}}
+ */
+function resolve(codes) {
+  const codes_ = toCodeList(codes);
+  const speakerCode = codes_[0] ?? null;
+  const speakerEntry = speakerCode ? get(speakerCode) : null;
+  const scenes = [];
+  for (const code of codes_.slice(1)) {
+    const entry = get(code);
+    if (entry) scenes.push({ code, entry });
+  }
+  return {
+    speaker: speakerEntry ? { code: speakerCode, entry: speakerEntry } : null,
+    scenes,
+  };
+}
+
+/**
+ * 渲染本轮 user 前缀（背景块）。
+ *
+ * 形如：
+ * ```
+ * 用户是小明，喜欢深烘咖啡。
+ * 请依赖上文的背景内容，解决下方需求。请称呼用户为「明明」，用户偏好「她」。
+ *
+ * ```
+ * 返回值以 `\n\n` 结尾，可直接拼到本轮正文之前；无任何身份信息（且无 extraFacts）时返回空串（零前缀）。
+ *
+ * @param {string|string[]|{speaker: (object|null), scenes: Array<object>}|null|undefined} input code 链或 {@link resolve} 的结果
+ * @param {object} [options]
+ * @param {string[]} [options.memories] 接在「用户是 X」之后的记忆短句（仅说话者存在时生效）
+ * @param {string} [options.memoryCue] 背景句后的提示行（如记忆 cue）
+ * @param {string[]} [options.extraFacts] 额外背景事实（用于平台自行解析好的文本身份）
+ * @param {string} [options.instruction] 覆写固定的指令句
+ * @returns {string}
+ */
+function renderBlock(input, options = {}) {
+  const resolved = input && typeof input === 'object' && !Array.isArray(input)
+    && Object.prototype.hasOwnProperty.call(input, 'speaker')
+    ? input
+    : resolve(input);
+  const speaker = resolved?.speaker?.entry ?? null;
+  const scenes = Array.isArray(resolved?.scenes) ? resolved.scenes.filter((item) => item?.entry) : [];
+
+  /** @type {string[]} */
+  const facts = [];
+  if (speaker) {
+    facts.push(`用户是${speaker.name}`);
+    for (const memory of (Array.isArray(options.memories) ? options.memories : [])) {
+      const line = sanitizeField(memory, 80);
+      if (line) facts.push(line);
+    }
+  }
+  for (const fact of (Array.isArray(options.extraFacts) ? options.extraFacts : [])) {
+    const line = sanitizeField(fact, 120);
+    if (line) facts.push(line);
+  }
+  if (scenes.length) {
+    facts.push(`所在场景：${scenes.map((item) => renderEntry(item.entry)).join('、')}`);
+  }
+  if (!facts.length) return '';
+
+  const lines = [`${facts.join('，')}。`];
+  if (options.memoryCue) {
+    const cue = sanitizeField(options.memoryCue, 200);
+    if (cue) lines.push(cue);
+  }
+
+  let instruction = options.instruction === undefined
+    ? DEFAULT_PREFIX_INSTRUCTION
+    : sanitizeField(options.instruction, 200);
+  if (instruction && !/[。！？.!?]$/.test(instruction)) instruction += '。';
+  if (speaker) {
+    const callName = speaker.callName || speaker.name;
+    const address = speaker.pronoun
+      ? `请称呼用户为「${callName}」，用户偏好「${speaker.pronoun}」。`
+      : `请称呼用户为「${callName}」。`;
+    instruction = instruction ? `${instruction}${address}` : address;
+  }
+  if (instruction) lines.push(instruction);
+  return `${lines.join('\n')}\n\n`;
+}
+
 export const neonaicUserDirectory = Object.freeze({
   FILE,
+  FIELD_MAX_LENGTH,
+  DEFAULT_PREFIX_INSTRUCTION,
+  DEBOUNCE_MS,
+  DEBOUNCE_MAX,
   load,
   reload,
   save,
+  flush,
   get,
   list,
   size,
@@ -249,4 +437,7 @@ export const neonaicUserDirectory = Object.freeze({
   renderEntry,
   composeSentence,
   describe,
+  resolve,
+  renderBlock,
+  sanitizeField,
 });

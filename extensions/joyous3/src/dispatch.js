@@ -86,12 +86,12 @@ export function createDispatcher({ profile, getConfig, logger = getLogger().plat
     const executor = executorOf(profile, chat.uuid, chat.channel);
 
     // 身份识别（不是绑定）：把 UUID + 档案名登记进名录，供 `@` 片段与 AI 展示使用。
-    // 传 persist:false / overwrite:false —— 不写盘、不盖掉人工设置的名字。
+    // 传 persist:'debounce' / overwrite:false —— 去抖落盘（优雅退出时 flush）、不盖掉人工设置的名字。
     try {
       neonaicUserDirectory.set(
         executor[0],
         { name: chat.name },
-        { persist: false, overwrite: false },
+        { persist: 'debounce', overwrite: false },
       );
     } catch (e) {
       logger.debug?.(`[joyous3/${profile}] 登记玩家名失败（${executor[0]}）：${e?.message ?? e}`);

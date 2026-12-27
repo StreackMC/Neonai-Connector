@@ -5,7 +5,6 @@
  */
 
 import JSON5 from 'json5';
-import z from 'zod';
 
 import { neonaicCommandInterface } from '#src/command/commandInterface.js';
 import { neonaicCommandServer } from '#src/command/commandServer.js';
@@ -14,8 +13,6 @@ import { neonaicUserDirectory } from '#src/message/userDirectory.js';
 import { neonaicConfManager } from '#src/system/confManager.js';
 import { neonaicChore, parseString } from '#src/utils/chore.js';
 import { neonaicAIAsk } from './ask.js';
-import { neonaicAICallProvider } from './callProvider.js';
-import { neonaicAICaller } from './caller.js';
 import { neonaicAIToolPattern } from './toolPattern.js';
 import { neonaicAIToolRegistry } from './toolRegistry.js';
 
@@ -77,7 +74,8 @@ function cmdAIUsage() {
  * ai whois 子命令：维护「内部代号 → 可读身份」的用户名录。
  *
  * 用途：让模型知道「当前对话者是谁」，而不是收到一串无意义的 openid。
- * 名录由 `askAI` 在每次调用时按需投递成一个临时 AI 工具（`neonaic:speaker`）。
+ * 名录由 `askAI` 每轮按 `ai.speakerDelivery`（默认 prompt）拼进本轮 user 开头；
+ * 切到 tool 模式时则投递成临时 AI 工具（`neonaic:speaker`）。
  *
  * 用法：
  *   whois list                          列出全部登记
@@ -88,7 +86,7 @@ function cmdAIUsage() {
  *
  * `<code>` 就是执行者链里的标识（与 `config/saves/permissions.json` 的键一致），
  * 如 `USR#3f2a…`（私聊/群成员）、`GRP#7E6B…`（群）。
- * @apiNote 条目还支持 `note` 字段（补充说明），仅可手工编辑 `config/saves/identities.json` 添加。
+ * @apiNote 条目还支持 `callName`（模型称呼，缺省用 `name`）与 `note` 字段（补充说明），仅可手工编辑 `config/saves/identities.json` 添加。
  *
  * @param {import('#src/command/commandServer.js').NeonaicCommandContext} ctx
  * @param {...string} args
@@ -218,23 +216,11 @@ async function aiProfile(ctx, ...args) {
         return await neonaicAIAsk.askAI(msg, { AIlist: ['*'], context: ctx, preprocessWilling: false });
       }
 
-      // 非全量测试
+      // 非全量测试：统一走 askAI（身份/前缀等投递路径与正常对话一致）
       const target = findProvider(profileName);
       if (!target) return `未找到 AI Profile: ${profileName}`;
       try {
-        const overrideAITool = [];
-        const speakerText = neonaicAICaller.resolveSpeaker(undefined, ctx.executor);
-        if (speakerText) {
-          overrideAITool.push({
-            namespace: 'neonaic',
-            name: 'speaker',
-            description: '查询当前与你对话的人是谁。'
-              + '返回本地名录中登记的可读身份（昵称、称呼偏好等）；名录未登记时会如实说明。',
-            inputSchema: z.object({}),
-            execute: async () => speakerText,
-          });
-        }
-        return await neonaicAICallProvider.callProvider(target, msg, overrideAITool, null, neonaicAICaller.toCommandContext(ctx));
+        return await neonaicAIAsk.askAI(msg, { AIlist: [profileName], context: ctx, preprocessWilling: false });
       } catch (err) {
         return `测试失败: ${err?.message || (err?.statusCode ?? parseString(err))}`;
       }

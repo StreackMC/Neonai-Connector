@@ -171,9 +171,10 @@ function buildMediaPart(frag, caps, provider) {
  * @param {NeonaicMessage} message 消息
  * @param {object} provider oai 配置项
  * @param {string|null} [optimizedText=null] 提示词优化后的文本；给出时用它替换文本部分
+ * @param {string} [prefix=''] 本轮 user 的背景前缀（身份/记忆等）；非空时拼在最终文本最前
  * @returns {string|Array<object>} 字符串或 AI SDK 内容片段数组
  */
-function buildUserContent(message, provider, optimizedText = null) {
+function buildUserContent(message, provider, optimizedText = null, prefix = '') {
   const caps = resolveMultimodal(provider);
   const parts = [];
   let text = '';
@@ -192,9 +193,11 @@ function buildUserContent(message, provider, optimizedText = null) {
     text += isRemoteMediaUrl(frag.uri) ? frag.markdown : mediaPlaceholder(frag.TYPE);
   });
 
-  const finalText = optimizedText ?? text;
+  const body = optimizedText ?? text;
+  const head = typeof prefix === 'string' ? prefix : '';
+  const finalText = head + body;
   if (!parts.length) return finalText;
-  // 纯媒体消息没有文本时不要塞一个空 text 片段
+  // 纯媒体消息没有文本、也没有前缀时不要塞一个空 text 片段
   return finalText ? [{ type: 'text', text: finalText }, ...parts] : parts;
 }
 
