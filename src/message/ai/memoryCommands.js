@@ -123,7 +123,7 @@ function memoryCommand(sub, ...rest) {
 }
 
 neonaicCommandServer.registerCommand('neonaic', 'memory', memoryCommand, {
-  alias: ['mem'],
+  alias: ['mem', 'remember', 'rememberance'],
   description: '查看和管理你的长期记忆',
   usage: USAGE,
 });
