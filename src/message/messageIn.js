@@ -10,6 +10,7 @@ import { neonaicPermissionServer } from '#src/command/permissionServer.js';
 import { NeonaicMessageEvent } from '#src/event/neonaicEventInterface.js';
 import { getLogger } from '#src/logger/Logger.js';
 import { neonaicAI } from '#src/message/ai.js';
+import { neonaicAIMemoryExtractor } from '#src/message/ai/memoryExtractor.js';
 import { neonaicConversationStore } from '#src/message/conversationStore.js';
 import { NeonaicMessage } from '#src/message/messageFragment.js';
 import { neonaicConfManager } from '#src/system/confManager.js';
@@ -181,14 +182,19 @@ async function resolveReply(msg, options) {
         conversation: true,
       })).trim();
       if (scope) {
+        let recorded = false;
         try {
-          neonaicConversationStore.recordTurn(scope, {
+          recorded = neonaicConversationStore.recordTurn(scope, {
             userId: Array.isArray(executor) ? executor[0] : undefined,
             userMessage: message,
             assistantText: replyText,
           });
         } catch (recordError) {
           getLogger().tool.warn('[msgIn] 记录会话上下文失败:', recordError);
+        }
+        // 可选兜底：每 N 轮私聊异步抽取候选记忆（默认关闭；不阻塞本轮回复）
+        if (recorded && scope.startsWith('dm:') && Array.isArray(executor) && executor[0]) {
+          neonaicAIMemoryExtractor.afterPrivateTurn({ code: executor[0], scope });
         }
       }
       return replyText;

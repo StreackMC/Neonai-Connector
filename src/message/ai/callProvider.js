@@ -101,6 +101,32 @@ function buildHistoryMessages(history, scope) {
 }
 
 /**
+ * 读取 AI SDK 返回的 token 用量（兼容 generateText / streamText 与 provider 原始字段）。
+ * @param {object} result generateText / streamText 的返回结果
+ * @returns {Promise<{input?: number, output?: number, total?: number, cacheRead?: number, cacheWrite?: number}|null>}
+ */
+async function readUsage(result) {
+  try {
+    const usage = await (result?.totalUsage ?? result?.usage);
+    if (!usage || typeof usage !== 'object') return null;
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+    const input = num(usage.inputTokens) ?? num(usage.promptTokens);
+    const output = num(usage.outputTokens) ?? num(usage.completionTokens);
+    const total = num(usage.totalTokens) ?? ((input ?? 0) + (output ?? 0) || undefined);
+    const raw = usage.raw && typeof usage.raw === 'object' ? usage.raw : {};
+    const cacheRead = num(usage.inputTokenDetails?.cacheReadTokens)
+      ?? num(usage.cachedInputTokens)
+      ?? num(raw.prompt_tokens_details?.cached_tokens)
+      ?? num(raw.prompt_cache_hit_tokens);
+    const cacheWrite = num(usage.inputTokenDetails?.cacheWriteTokens)
+      ?? num(raw.prompt_cache_miss_tokens);
+    return { input, output, total, cacheRead, cacheWrite };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 调用单个 AI Profile 获取回复。
  * @param {object} provider oai 配置项
  * @param {string|Array<object>} userMessage 纯文本，或 AI SDK 消息内容片段数组
@@ -257,6 +283,22 @@ async function callProvider(provider, userMessage, overrideAITool = [], override
 
   const reply = (await result.text) ?? '';
   getLogger().tool.info(`${SESSION_ID} ← ${provider.name}: ${reply.length} 字符`);
+
+  // 观测：token 用量与 prompt caching 命中（provider 返回时记录，缺失时静默跳过）
+  const usage = await readUsage(result);
+  if (usage) {
+    const parts = [];
+    if (usage.input !== undefined) parts.push(`in=${usage.input}`);
+    if (usage.output !== undefined) parts.push(`out=${usage.output}`);
+    if (usage.total !== undefined) parts.push(`total=${usage.total}`);
+    if (usage.cacheRead !== undefined) {
+      const pct = usage.input ? ` (${Math.round((usage.cacheRead / usage.input) * 100)}%)` : '';
+      parts.push(`cacheRead=${usage.cacheRead}${pct}`);
+    }
+    if (usage.cacheWrite !== undefined) parts.push(`cacheWrite=${usage.cacheWrite}`);
+    if (parts.length) getLogger().tool.info(`${SESSION_ID} ∑ ${provider.name} usage: ${parts.join(' ')}`);
+  }
+
   return (reply.length == 0) ? `“（${neonaicConfManager.getBotName()}”点了点头，并没有说什么）` : reply;
 }
 
@@ -264,5 +306,6 @@ export const neonaicAICallProvider = {
   buildToolSet,
   plainTextOf,
   buildHistoryMessages,
+  readUsage,
   callProvider,
 };

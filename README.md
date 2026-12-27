@@ -14,6 +14,27 @@ node debug.cjs            # 调试模式（$(cmd) 交互，原生 console）
 
 启动后进入 CLI REPL（`>` 提示符），输入 `help` 查看可用命令。
 
+## AI 上下文与记忆
+
+相关配置都在 `config/main.json` 的 `ai` 段（模板见 `config_template/main.json`）：
+
+- **身份投递** `ai.speakerDelivery`：`prompt`（默认，拼进本轮 user 开头）/ `tool`（旧行为：临时工具 `neonaic:speaker`）/ `off`。
+  用户在 `config/saves/identities.json`（`ai whois` 命令）里的 `name` / `callName` / `pronoun` 会被渲染进背景句；
+  平台自动登记的名字（如 QQ 群名、玩家名）会去抖落盘。
+- **会话上下文** `ai.history`：仅在 AI 回复分支成对记录用户正文与回复；私聊按用户、群聊按群共享。
+  窗口配置 `dm` / `group` 的 `maxEntries` / `ttlMinutes` / `maxChars`（超出批量裁剪）。
+  仅内存保留，优雅退出时同步写入 `config/saves/conversations/<hash>.json`，启动时加载；
+  `enabled: false` 可整体关闭，`snapshotIntervalMs > 0` 可开启周期性节流快照。
+- **用户长期记忆** `ai.memory`：仅作用于私聊。
+  - `enabled` 总开关；`maxEntries` 每用户配额；`maxPerPrompt` / `maxPromptTokens` 控制每轮注入量。
+  - system 末尾会追加恒定的「记忆准则」（`guideline` 可覆写，留空用内置文案）。
+  - 私聊时强制注入 `neonaic:remember` 工具（不受 `oai[].tools` 白名单限制），群聊不注入也不可写。
+  - 用户可用 `memory list | show <id> | add <text> | edit <id> <text> | del <id> | clear` 查看/管理自己的记忆
+    （需私聊；管理员用 `--as <code>` 操作他人需超级管理员权限）。
+  - `autoExtract`（默认关闭）：每 N 轮私聊用 `profile`（留空沿用 `ai.model2Optimize`）扫描会话窗口，
+    自动补充候选记忆（`source: "auto"`）。
+- **观测**：每次模型调用会在日志里记录 token 用量与 `cacheRead` / `cacheWrite`（provider 返回时）。
+
 ## 开发
 ### 命名约定
 
