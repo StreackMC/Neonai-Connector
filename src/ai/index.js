@@ -12,11 +12,13 @@
  *   - `promptPrefix.js`  本轮 user 前缀（身份背景 + 记忆 cue）的统一构建
  *   - `rememberTool.js`  长期记忆写入工具（`neonaic:remember`）
  *   - `memoryCommands.js` `memory` 命令（import 时自注册）
+ *   - `memoryExtractor.js` 每 N 轮私聊自动抽取候选记忆（可选，默认关闭）
+ *   - `memoryCompressor.js` 配额满时用 LLM 压缩已有记忆（动态 import ask.js 以避免静态环）
  *   - `ask.js`           主入口 `askAI`（选 Profile、优化提示词、逐个回退）
  *   - `commands.js`      `ai` 命令与子命令（import 时自注册）
  *
  * 依赖方向是单向的：commands → ask → callProvider → {prompt, toolPattern, providerTools, multimodal}；
- * `toolPattern` 只反向依赖注册表，不存在环。
+ * `toolPattern` 只反向依赖注册表，不存在环。`rememberTool → memoryCompressor` 在调用时动态 import ask。
  */
 
 import { neonaicAIAsk } from './ask.js';

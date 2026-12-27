@@ -2,8 +2,9 @@
  * ai/memoryExtractor.js — 记忆自动抽取兜底（可选，默认关闭）
  *
  * 每 N 轮私聊（`ai.memory.autoExtract.enabled` 为 true 时）用便宜的 Profile 扫描当前会话窗口，
- * 让模型输出候选记忆（JSON 字符串数组），经 `userMemory.add(..., { source: 'auto' })`
- * 去重 / 清洗 / 配额校验后入库。抽取失败只记日志，不影响正常回复。
+ * 让模型输出候选记忆（JSON 字符串数组），经 `memoryCompressor.addWithCompression`
+ * （清洗 / 去重 / 配额校验；配额满且开启 compress 时会先触发一次整理）入库。
+ * 抽取失败只记日志，不影响正常回复。
  *
  * 注意：抽取调用本身用 `speaker: null`、`conversation: false`，
  * 因此不会注入身份/记忆，也不会挂 `neonaic:remember` 或触发新的一轮。
@@ -13,47 +14,20 @@ import { neonaicCommandInterface } from '#src/command/commandInterface.js';
 import { getLogger } from '#src/logger/Logger.js';
 import { neonaicConversationStore } from '#src/message/conversationStore.js';
 import { neonaicUserMemory } from '#src/message/userMemory.js';
-import { neonaicConfManager } from '#src/system/confManager.js';
-import { parseString } from '#src/utils/chore.js';
 import { neonaicAIAsk } from './ask.js';
+import { neonaicAIMemoryCompressor } from './memoryCompressor.js';
 
 /** 每个用户已累计的私聊轮数（内存态） @type {Map<string, number>} */
 const _turnCounts = new Map();
 /** 正在抽取中的用户 code，防止重叠触发 @type {Set<string>} */
 const _running = new Set();
 
-/**
- * 从模型输出里解析候选记忆数组。
- * @param {string} text
- * @param {number} [maxCandidates=2]
- * @returns {string[]}
- */
-function parseCandidates(text, maxCandidates = 2) {
-  const raw = parseString(text ?? '');
-  const match = raw.match(/\[[\s\S]*\]/);
-  if (!match) return [];
-  let parsed;
-  try {
-    parsed = JSON.parse(match[0]);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
-  return parsed
-    .filter((item) => typeof item === 'string')
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .slice(0, Math.max(0, maxCandidates));
-}
+/** 兼容导出：候选解析实现统一收拢在 memoryCompressor */
+const parseCandidates = neonaicAIMemoryCompressor.parseCandidates;
 
 /** 选抽取用的 Profile 列表：优先 autoExtract.profile，留空沿用 ai.model2Optimize */
 function resolveExtractProfiles(cfg) {
-  if (Array.isArray(cfg.autoExtract.profile) && cfg.autoExtract.profile.length) {
-    return cfg.autoExtract.profile;
-  }
-  const main = neonaicConfManager.getConfig(neonaicConfManager.CONFIG_PATHS.main);
-  const list = main.getList('ai.model2Optimize', ['*']);
-  return list.length ? list : ['*'];
+  return neonaicAIMemoryCompressor.resolveProfiles(cfg?.autoExtract?.profile);
 }
 
 /**
@@ -99,7 +73,10 @@ async function extractCandidates({ code, scope, cfg }) {
   const added = [];
   for (const candidate of candidates) {
     try {
-      const result = neonaicUserMemory.add(code, candidate, { source: 'auto' });
+      const result = await neonaicAIMemoryCompressor.addWithCompression(code, candidate, {
+        source: 'auto',
+        cfg: config,
+      });
       if (!result.duplicate) added.push(result.entry.text);
     } catch (err) {
       getLogger().tool.debug(`[memory/autoExtract] 跳过候选「${candidate}」：${err?.message ?? err}`);

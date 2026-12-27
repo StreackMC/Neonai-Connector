@@ -12,8 +12,9 @@ import { neonaicPermissionServer } from '#src/command/permissionServer.js';
 import { neonaicUserMemory } from '#src/message/userMemory.js';
 import { neonaicConfManager } from '#src/system/confManager.js';
 import { neonaicChore } from '#src/utils/chore.js';
+import { neonaicAIMemoryCompressor } from './memoryCompressor.js';
 
-const USAGE = 'memory list | show <id> | add <text> | edit <id> <text> | del <id> | clear';
+const USAGE = 'memory list | show <id> | add <text> | edit <id> <text> | del <id> | clear | compact';
 const SUPERADMIN = neonaicCommandInterface.COMMAND_ENUMS.PERM_SUPERADMIN;
 
 /**
@@ -45,7 +46,7 @@ function formatTime(ts) {
  * @param {string} sub 子命令
  * @param {...string} rest 参数
  */
-function memoryCommand(sub, ...rest) {
+async function memoryCommand(sub, ...rest) {
   /** @type {import('#src/command/commandServer.js').NeonaicCommandContext} */
   const ctx = this;
   if (!ctx.privateExecutor) {
@@ -88,9 +89,12 @@ function memoryCommand(sub, ...rest) {
       const text = args.join(' ').trim();
       if (!text) return '用法: memory add <text>';
       try {
-        const result = neonaicUserMemory.add(targetCode, text, { source: 'command' });
-        if (result.duplicate) return `已存在相同记忆（id: ${result.entry.id}）。`;
-        return `已记住（id: ${result.entry.id}）：${result.entry.text}`;
+        const result = await neonaicAIMemoryCompressor.addWithCompression(targetCode, text, { source: 'command' });
+        const note = result.compressed && result.compression
+          ? `（已自动整理旧记忆：${result.compression.before} → ${result.compression.after} 条）`
+          : '';
+        if (result.duplicate) return `已存在相同记忆（id: ${result.entry.id}）。${note}`;
+        return `已记住（id: ${result.entry.id}）：${result.entry.text}${note}`;
       } catch (err) {
         return `未能记住：${err?.message ?? String(err)}`;
       }
@@ -116,6 +120,17 @@ function memoryCommand(sub, ...rest) {
     case 'clear': {
       const count = neonaicUserMemory.clear(targetCode);
       return count > 0 ? `已清空 ${count} 条长期记忆。` : '没有可清空的长期记忆。';
+    }
+    case 'compact': {
+      const result = await neonaicAIMemoryCompressor.compressNow(targetCode, { force: true });
+      if (!result.ok) {
+        return result.skipped ? result.reason : `整理失败：${result.reason ?? '未知原因'}`;
+      }
+      const lines = (result.entries ?? []).map((entry) => `[${entry.id}] ${entry.text}`);
+      return [
+        `已整理长期记忆：${result.before} 条 → ${result.after} 条（旧条目已归档，可回溯 memories.archive.json）。`,
+        ...lines,
+      ].join('\n');
     }
     default:
       return `用法: ${USAGE}`;

@@ -66,6 +66,14 @@
         "profile": [],
         "maxCandidates": 2,
       },
+      // 达到条数上限后，用 LLM 把已有记忆合并/压缩以腾出空间（仅上限触发，不按轮次定时总结）
+      "compress": {
+        "enabled": true,
+        // 压缩目标条数；0 表示默认取 maxEntries 的一半
+        "targetEntries": 0,
+        // 用于整理的 AI Profile 列表（留空沿用 autoExtract.profile，再退到 ai.model2Optimize）
+        "profile": [],
+      },
     },
   },
 }

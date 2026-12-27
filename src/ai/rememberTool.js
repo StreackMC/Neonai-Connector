@@ -8,7 +8,7 @@
 
 import z from 'zod';
 
-import { neonaicUserMemory } from '#src/message/userMemory.js';
+import { neonaicAIMemoryCompressor } from './memoryCompressor.js';
 
 /** 给模型的工具说明：写清何时必须调用 / 什么时候别调 */
 const DESCRIPTION = '保存一条关于当前私聊用户的长期记忆，供以后对话使用。'
@@ -38,17 +38,20 @@ function createRememberTool() {
       const code = Array.isArray(ctx?.executor) ? ctx.executor[0] : null;
       if (!code) return '无法识别当前用户，未写入记忆。';
       try {
-        const result = neonaicUserMemory.add(code, input?.text, {
+        const result = await neonaicAIMemoryCompressor.addWithCompression(code, input?.text, {
           source: 'ai',
           replaces: input?.replaces,
         });
+        const note = result.compressed && result.compression
+          ? `（已自动整理旧记忆：${result.compression.before} → ${result.compression.after} 条）`
+          : '';
         if (result.duplicate) {
-          return `这条记忆已经存在（id: ${result.entry.id}），无需重复记录。`;
+          return `这条记忆已经存在（id: ${result.entry.id}），无需重复记录。${note}`;
         }
         if (result.replaced) {
-          return `已更新记忆（id: ${result.entry.id}）：${result.entry.text}`;
+          return `已更新记忆（id: ${result.entry.id}）：${result.entry.text}${note}`;
         }
-        return `已记住（id: ${result.entry.id}）：${result.entry.text}`;
+        return `已记住（id: ${result.entry.id}）：${result.entry.text}${note}`;
       } catch (err) {
         return `未能记住：${err?.message ?? String(err)}`;
       }

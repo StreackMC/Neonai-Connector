@@ -29,10 +29,13 @@ node debug.cjs            # 调试模式（$(cmd) 交互，原生 console）
   - `enabled` 总开关；`maxEntries` 每用户配额；`maxPerPrompt` / `maxPromptTokens` 控制每轮注入量。
   - system 末尾会追加恒定的「记忆准则」（`guideline` 可覆写，留空用内置文案）。
   - 私聊时强制注入 `neonaic:remember` 工具（不受 `oai[].tools` 白名单限制），群聊不注入也不可写。
-  - 用户可用 `memory list | show <id> | add <text> | edit <id> <text> | del <id> | clear` 查看/管理自己的记忆
-    （需私聊；管理员用 `--as <code>` 操作他人需超级管理员权限）。
+  - 用户可用 `memory list | show <id> | add <text> | edit <id> <text> | del <id> | clear | compact`
+    查看/管理自己的记忆（需私聊；管理员用 `--as <code>` 操作他人需超级管理员权限）。
   - `autoExtract`（默认关闭）：每 N 轮私聊用 `profile`（留空沿用 `ai.model2Optimize`）扫描会话窗口，
     自动补充候选记忆（`source: "auto"`）。
+  - `compress`（默认开启）：**仅在条数达到 `maxEntries` 上限时**新增记忆前，用 LLM 把已有记忆合并/去重/压缩
+    成 `targetEntries`（默认配额一半）条，校验确实变少后原子替换（旧条目归档到 `config/saves/memories.archive.json`，每用户保留最近 5 份）。
+    未开启或整理失败时保留原记忆并返回可读的配额提示；也可手动执行 `memory compact` 立即整理。
 - **观测**：每次模型调用会在日志里记录 token 用量与 `cacheRead` / `cacheWrite`（provider 返回时）。
 
 ## 开发
