@@ -25,7 +25,7 @@
  */
 
 import { neonaicPermissionServer } from '#src/command/permissionServer.js';
-import { neonaicAI } from '#src/message/ai.js';
+import { neonaicAI } from "#src/ai/index.js";
 import { neonaicUserDirectory } from '#src/message/userDirectory.js';
 import { neonaicPlatformManager } from '#src/platform/platformManager.js';
 import { parseString } from '#src/utils/chore.js';

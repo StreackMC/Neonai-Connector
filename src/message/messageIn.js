@@ -9,8 +9,8 @@ import { NeonaicCommandContext, neonaicCommandServer } from '#src/command/comman
 import { neonaicPermissionServer } from '#src/command/permissionServer.js';
 import { NeonaicMessageEvent } from '#src/event/neonaicEventInterface.js';
 import { getLogger } from '#src/logger/Logger.js';
-import { neonaicAI } from '#src/message/ai.js';
-import { neonaicAIMemoryExtractor } from '#src/message/ai/memoryExtractor.js';
+import { neonaicAI } from "#src/ai/index.js";
+import { neonaicAIMemoryExtractor } from '#src/ai/memoryExtractor.js';
 import { neonaicConversationStore } from '#src/message/conversationStore.js';
 import { NeonaicMessage } from '#src/message/messageFragment.js';
 import { neonaicConfManager } from '#src/system/confManager.js';

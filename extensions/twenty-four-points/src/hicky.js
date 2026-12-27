@@ -1,6 +1,6 @@
 import z from "zod";
 import { clearSession, getAllSessionUser, hasSession, newSession as getSession, POKER_MAX, POKER_MIN, POKER_SIZE, TARGET, TwentyFourEnums, TwentyFourSession } from './session.js';
-import { neonaicAI } from "#src/message/ai.js";
+import { neonaicAI } from "#src/ai/index.js";
 import { neonaicPermissionServer } from "#src/command/permissionServer.js";
 import { neonaicCommandInterface } from "#src/command/commandInterface.js";
 import { NeonaicCommandContext, neonaicCommandServer } from '#src/command/commandServer.js';

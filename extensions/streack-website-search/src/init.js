@@ -2,7 +2,7 @@ import z from 'zod';
 
 import { neonaicCommandServer } from '#src/command/commandServer.js';
 import { getLogger } from '#src/logger/Logger.js';
-import { neonaicAI } from '#src/message/ai.js';
+import { neonaicAI } from "#src/ai/index.js";
 import { parseString } from '#src/utils/chore.js';
 import { getSearchSource, searchThat, WEBSITE_ROOT } from './search.js';
 

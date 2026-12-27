@@ -31,7 +31,7 @@ import { neonaicPermissionServer } from '#src/command/permissionServer.js';
 import { neonaicEventBus } from '#src/event/neonaicEventBus.js';
 import { NeonaicMessageEvent } from '#src/event/neonaicEventInterface.js';
 import { getLogger } from '#src/logger/Logger.js';
-import { neonaicAI } from '#src/message/ai.js';
+import { neonaicAI } from "#src/ai/index.js";
 import { neonaicConfManager } from '#src/system/confManager.js';
 
 import { neonaicChore, parseString } from '#src/utils/chore.js';

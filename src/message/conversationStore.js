@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSyn
 import { join, resolve as resolvePath } from 'node:path';
 
 import { getLogger } from '#src/logger/Logger.js';
-import { neonaicAIMultimodal } from '#src/message/ai/multimodal.js';
+import { neonaicAIMultimodal } from '#src/ai/multimodal.js';
 import { neonaicUserDirectory } from '#src/message/userDirectory.js';
 import { neonaicConfManager } from '#src/system/confManager.js';
 import { neonaicLifeCycleManager } from '#src/system/lifeCycleManager.js';

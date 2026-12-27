@@ -7,9 +7,10 @@
  * 存储于 `config/saves/memories.json`（原子写：临时文件 + rename）。
  * 写入一律先清洗：折叠换行/控制符、压缩空白、限制单条 ≤ 80 字，
  * 防止用户可控文本在拼进 prompt 时伪造新一轮或注入指令。
+ * 批量替换（LLM 压缩整理）前会把旧条目归档到 `config/saves/memories.archive.json`（每用户保留最近 5 份）。
  *
  * 只负责「存 / 取 / 清洗 / 配额 / 渲染素材」；工具（`neonaic:remember`）、
- * 命令（`memory ...`）与提示词拼接分别在各自的模块里消费本模块。
+ * 命令（`memory ...`）、压缩器与提示词拼接分别在各自的模块里消费本模块。
  */
 
 import JSON5 from 'json5';
@@ -25,11 +26,15 @@ import { NeonaicIllegalArgumentError } from '#src/utils/NeonaicNewableError.js';
 
 const ROOT_PATH = neonaicLifeCycleManager.ROOT_PATH;
 const FILE = resolvePath(ROOT_PATH, 'config/saves/memories.json');
+/** 批量替换前的旧条目归档文件 */
+const ARCHIVE_FILE = resolvePath(ROOT_PATH, 'config/saves/memories.archive.json');
+/** 每个用户最多保留的历史归档份数 */
+const MAX_ARCHIVE_SNAPSHOTS = 5;
 
 /** 单条记忆最大字数（按 Unicode 码点计） */
 const MAX_TEXT_LENGTH = 80;
-/** 允许的来源 */
-const SOURCES = Object.freeze(['ai', 'command', 'auto']);
+/** 允许的来源（compressed = 经 LLM 压缩整理后重写的条目） */
+const SOURCES = Object.freeze(['ai', 'command', 'auto', 'compressed']);
 
 /**
  * 记忆条目。
@@ -38,7 +43,7 @@ const SOURCES = Object.freeze(['ai', 'command', 'auto']);
  * @property {string} text 清洗后的记忆正文（≤ 80 字）
  * @property {number} createdAt 创建时间戳（毫秒）
  * @property {number} updatedAt 最近更新时间戳（毫秒）
- * @property {'ai'|'command'|'auto'} source 写入来源
+ * @property {'ai'|'command'|'auto'|'compressed'} source 写入来源
  */
 
 /** code → 条目数组 @type {Map<string, NeonaicTMemoryEntry[]>} */
@@ -51,13 +56,18 @@ let _loaded = false;
 /**
  * 读取记忆相关配置。
  * `ai.memory.enabled=false` 时关闭记忆（不注入、不注册工具、不追加准则）。
- * @returns {{enabled:boolean, maxEntries:number, maxPerPrompt:number, maxPromptTokens:number, guideline:string, autoExtract:{enabled:boolean, everyTurns:number, profile:string[], maxCandidates:number}}}
+ * @returns {{enabled:boolean, maxEntries:number, maxPerPrompt:number, maxPromptTokens:number, guideline:string, autoExtract:{enabled:boolean, everyTurns:number, profile:string[], maxCandidates:number}, compress:{enabled:boolean, targetEntries:number, profile:string[]}}}
  */
 function resolveConfig() {
   const conf = neonaicConfManager.getConfig(neonaicConfManager.CONFIG_PATHS.main);
+  const maxEntries = Math.max(1, conf.getInt('ai.memory.maxEntries', 20));
+  const rawCompressTarget = conf.getInt('ai.memory.compress.targetEntries', 0);
+  const compressTarget = rawCompressTarget > 0
+    ? rawCompressTarget
+    : Math.max(1, Math.floor(maxEntries / 2));
   return {
     enabled: conf.getBoolean('ai.memory.enabled', true),
-    maxEntries: Math.max(1, conf.getInt('ai.memory.maxEntries', 20)),
+    maxEntries,
     maxPerPrompt: Math.max(1, conf.getInt('ai.memory.maxPerPrompt', 5)),
     maxPromptTokens: Math.max(1, conf.getInt('ai.memory.maxPromptTokens', 150)),
     guideline: conf.getString('ai.memory.guideline', ''),
@@ -66,6 +76,12 @@ function resolveConfig() {
       everyTurns: Math.max(1, conf.getInt('ai.memory.autoExtract.everyTurns', 6)),
       profile: conf.getList('ai.memory.autoExtract.profile', []),
       maxCandidates: Math.max(1, conf.getInt('ai.memory.autoExtract.maxCandidates', 2)),
+    },
+    compress: {
+      enabled: conf.getBoolean('ai.memory.compress.enabled', true),
+      // 目标条数不会超过 maxEntries - 1（至少要腾出 1 个位置）
+      targetEntries: Math.max(0, Math.min(compressTarget, maxEntries - 1)),
+      profile: conf.getList('ai.memory.compress.profile', []),
     },
   };
 }
@@ -128,6 +144,55 @@ function reload() {
   _loaded = false;
   _store.clear();
   load();
+}
+
+// ---- 归档（批量替换前留底） ----
+
+/**
+ * 读取归档文件；文件不存在或损坏时返回空对象。
+ * @returns {Record<string, Array<{ts:number, reason:string, entries:NeonaicTMemoryEntry[]}>>}
+ */
+function readArchive() {
+  if (!existsSync(ARCHIVE_FILE)) return {};
+  try {
+    const raw = JSON5.parse(readFileSync(ARCHIVE_FILE, 'utf8'));
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch (e) {
+    getLogger().other.warn(`[memory] 无法解析归档 ${ARCHIVE_FILE}，已忽略旧归档：${e?.message ?? e}`);
+    return {};
+  }
+}
+
+/** 原子写 JSON5 文件（临时文件 + rename） */
+function writeAtomicJson(file, data, pretty = true) {
+  const json = (pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data))
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${json}\n`, 'utf8');
+  renameSync(tmp, file);
+}
+
+/**
+ * 把某用户当前的条目快照写入归档（每用户仅保留最近 MAX_ARCHIVE_SNAPSHOTS 份）。
+ * 写归档失败会抛出，调用方据此中止有损替换。
+ * @param {string} code
+ * @param {NeonaicTMemoryEntry[]} entries
+ * @param {string} reason
+ * @param {number} [now]
+ */
+function saveArchiveSnapshot(code, entries, reason, now = Date.now()) {
+  if (!entries.length) return;
+  const archive = readArchive();
+  const snapshots = Array.isArray(archive[code]) ? [...archive[code]] : [];
+  snapshots.push({
+    ts: now,
+    reason: parseString(reason || 'replaceAll'),
+    entries: entries.map(cloneEntry),
+  });
+  archive[code] = snapshots.slice(-MAX_ARCHIVE_SNAPSHOTS);
+  writeAtomicJson(ARCHIVE_FILE, archive);
 }
 
 // ---- 清洗与校验 ----
@@ -264,7 +329,7 @@ function add(code, rawText, options = {}) {
 
   if (entries.length >= cfg.maxEntries) {
     throw new NeonaicIllegalArgumentError(
-      `记忆数量已达上限（${cfg.maxEntries} 条），请先删除或替换旧记忆（可用 memory list / memory del <id>）。`,
+      `记忆数量已达上限（${cfg.maxEntries} 条），请先删除或替换旧记忆（可用 memory list / memory del <id> / memory compact）。`,
     );
   }
 
@@ -310,6 +375,56 @@ function edit(code, id, rawText, options = {}) {
   _store.set(key, entries);
   save();
   return cloneEntry(updated);
+}
+
+/**
+ * 用一组新文本整体替换某用户的全部记忆（供 LLM 压缩整理使用）。
+ * 先清洗 / 截断 / 精确去重；替换前把旧条目快照写入归档文件以便回溯。
+ *
+ * @param {string} code
+ * @param {string[]} rawTexts 新记忆文本数组（顺序即新顺序）
+ * @param {object} [options]
+ * @param {'ai'|'command'|'auto'|'compressed'} [options.source='compressed'] 新条目来源
+ * @param {string} [options.reason='replaceAll'] 归档里记录的原因
+ * @param {boolean} [options.archive=true] 是否把旧条目写入归档
+ * @param {number} [options.now] 时间戳（测试可注入）
+ * @returns {{entries: NeonaicTMemoryEntry[], before: number, after: number}}
+ * @throws {NeonaicIllegalArgumentError} code 无效 / 新文本为空数组或清洗后全空
+ */
+function replaceAll(code, rawTexts, options = {}) {
+  load();
+  const key = requireCode(code);
+  if (!Array.isArray(rawTexts)) throw new NeonaicIllegalArgumentError('记忆整理结果必须是字符串数组');
+  const seen = new Set();
+  const texts = [];
+  for (const raw of rawTexts) {
+    const clipped = truncateText(sanitizeText(raw));
+    if (!clipped || seen.has(clipped)) continue;
+    seen.add(clipped);
+    texts.push(clipped);
+  }
+  if (!texts.length) throw new NeonaicIllegalArgumentError('整理后的记忆不能为空');
+
+  const source = normalizeSource(options.source, 'compressed');
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const prev = _store.get(key) ?? [];
+  if (options.archive !== false && prev.length) {
+    saveArchiveSnapshot(key, prev, options.reason ?? 'replaceAll', now);
+  }
+
+  const entries = [];
+  for (const text of texts) {
+    entries.push({
+      id: newId([...prev, ...entries]),
+      text,
+      createdAt: now,
+      updatedAt: now,
+      source,
+    });
+  }
+  _store.set(key, entries);
+  save();
+  return { entries: entries.map(cloneEntry), before: prev.length, after: entries.length };
 }
 
 /**
@@ -406,6 +521,7 @@ load();
 
 export const neonaicUserMemory = Object.freeze({
   FILE,
+  ARCHIVE_FILE,
   MAX_TEXT_LENGTH,
   SOURCES,
   resolveConfig,
@@ -413,6 +529,7 @@ export const neonaicUserMemory = Object.freeze({
   load,
   reload,
   save,
+  saveArchiveSnapshot,
   sanitizeText,
   truncateText,
   normalizeText,
@@ -420,6 +537,7 @@ export const neonaicUserMemory = Object.freeze({
   get,
   add,
   edit,
+  replaceAll,
   remove,
   clear,
   estimateTokens,
