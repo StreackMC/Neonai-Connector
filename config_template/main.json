@@ -21,5 +21,30 @@
     //   "tool"   挂临时工具 neonaic:speaker，由模型按需调用（旧行为）
     //   "off"    完全不投递
     "speakerDelivery": "prompt",
+    // 会话上下文（多轮记忆）：只在「AI 回复分支」成对记录用户正文与回复，命令/未触发群消息不记录。
+    // 仅内存保留，优雅退出（stop）时同步写入 config/saves/conversations/<hash>.json，启动时加载。
+    "history": {
+      // 总开关；false 时不注入也不记录
+      "enabled": true,
+      // 是否落盘快照（false 时仅内存，退出即丢）
+      "persist": true,
+      // 可选：周期性节流快照间隔（毫秒）；0 表示只在退出时写盘
+      "snapshotIntervalMs": 0,
+      // 私聊窗口（按用户 code 分 scope）
+      "dm": {
+        // 最多保留/注入多少条消息（超出时批量丢弃最旧的一部分）
+        "maxEntries": 20,
+        // 消息过期时间（分钟）
+        "ttlMinutes": 30,
+        // 窗口内文本总字符上限
+        "maxChars": 2000,
+      },
+      // 群聊窗口（按群 code 分 scope；同群所有人共享历史，每条历史 user 前带说话人名）
+      "group": {
+        "maxEntries": 12,
+        "ttlMinutes": 10,
+        "maxChars": 1200,
+      },
+    },
   },
 }

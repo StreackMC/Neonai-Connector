@@ -73,16 +73,47 @@ function plainTextOf(content) {
 }
 
 /**
+ * 把会话历史展开成多轮 messages。
+ * - 历史轮**不带**背景块（只存「说话人名：正文」与 assistant 回复）；
+ * - 群聊历史每条 user 带「说话人名：」前缀；私聊可不带人名；
+ * - assistant 历史只保留正文。
+ *
+ * @param {Array<{role?:string, speaker?:string, text?:string}>} history
+ * @param {string|null} scope 会话 scope（`dm:…` / `group:…`）
+ * @returns {Array<{role:'user'|'assistant', content:string}>}
+ */
+function buildHistoryMessages(history, scope) {
+  if (!Array.isArray(history) || !history.length) return [];
+  const isGroup = typeof scope === 'string' && scope.startsWith('group:');
+  const messages = [];
+  for (const item of history) {
+    const text = parseString(item?.text ?? '').trim();
+    if (!text) continue;
+    if (item?.role === 'assistant') {
+      messages.push({ role: 'assistant', content: text });
+      continue;
+    }
+    const speaker = parseString(item?.speaker ?? '').trim();
+    const content = isGroup ? `${speaker || '某位用户'}：${text}` : text;
+    messages.push({ role: 'user', content });
+  }
+  return messages;
+}
+
+/**
  * 调用单个 AI Profile 获取回复。
  * @param {object} provider oai 配置项
  * @param {string|Array<object>} userMessage 纯文本，或 AI SDK 消息内容片段数组
  * @param {(import('./toolRegistry.js').NeonaicTAIToolDef|null|undefined)[]} [overrideAITool] 要叠加的 AI 工具，将临时覆写已有 AI 工具
  * @param {String|null} overridePrompt 要覆写提示词吗
  * @param {NeonaicCommandContext} ctx 
+ * @param {object} [options]
+ * @param {Array<object>} [options.history] 会话历史条目（`{ts, role, speaker, text}`）
+ * @param {string|null} [options.scope] 会话 scope（用于判断群聊是否给历史 user 加说话人名）
  * @returns {Promise<string>}
  * @internalApi
  */
-async function callProvider(provider, userMessage, overrideAITool = [], overridePrompt = null, ctx = new NeonaicCommandContext()) {
+async function callProvider(provider, userMessage, overrideAITool = [], overridePrompt = null, ctx = new NeonaicCommandContext(), options = {}) {
   const systemPrompt = (typeof overridePrompt === 'string' && overridePrompt)
     ? overridePrompt
     : neonaicAIPrompt.loadSystemPrompt(provider.prompt);
@@ -166,7 +197,9 @@ async function callProvider(provider, userMessage, overrideAITool = [], override
   };
   const toolNames = Object.keys(tools);
 
+  const historyMessages = buildHistoryMessages(options?.history, options?.scope ?? null);
   const messages = [
+    ...historyMessages,
     { role: 'user', content: userMessage },
   ];
 
@@ -182,7 +215,7 @@ async function callProvider(provider, userMessage, overrideAITool = [], override
   const injectedCount = injectedTools.length;
   const mediaCount = Array.isArray(userMessage) ? userMessage.filter((p) => p?.type === 'file').length : 0;
   getLogger().tool.info(
-    `${SESSION_ID} → ${provider.name}: ${provider.address}#${provider.model} (${endpoint}${provider.stream ? ', stream' : ''}, ${toolNames.length} tools${providerCount ? ` 含 provider ${providerCount}` : ''}${extraCount ? ` 含临时 ${extraCount}` : ''}${injectedCount ? ` + 注入 ${injectedCount}` : ''}, maxToolcall=${maxToolcall}${mediaCount ? `, ${mediaCount} media` : ''})`,
+    `${SESSION_ID} → ${provider.name}: ${provider.address}#${provider.model} (${endpoint}${provider.stream ? ', stream' : ''}, ${toolNames.length} tools${providerCount ? ` 含 provider ${providerCount}` : ''}${extraCount ? ` 含临时 ${extraCount}` : ''}${injectedCount ? ` + 注入 ${injectedCount}` : ''}, maxToolcall=${maxToolcall}${historyMessages.length ? `, 历史 ${historyMessages.length}` : ''}${mediaCount ? `, ${mediaCount} media` : ''})`,
   );
 
   const common = {
@@ -230,5 +263,6 @@ async function callProvider(provider, userMessage, overrideAITool = [], override
 export const neonaicAICallProvider = {
   buildToolSet,
   plainTextOf,
+  buildHistoryMessages,
   callProvider,
 };

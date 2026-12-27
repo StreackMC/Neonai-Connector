@@ -8,6 +8,7 @@
 import z from 'zod';
 
 import { getLogger } from '#src/logger/Logger.js';
+import { neonaicConversationStore } from '#src/message/conversationStore.js';
 import { NeonaicMessage } from '#src/message/messageFragment.js';
 import { neonaicConfManager } from '#src/system/confManager.js';
 import { neonaicChore, parseString } from '#src/utils/chore.js';
@@ -42,6 +43,8 @@ function resolveSpeakerDelivery() {
  * @deprecated `options.caller` 已弃用，请改用 `options.context`；仅在未提供 `context` 时作为兼容垫片，`privateExecutor` 固定为 false
  * @param {string|object|null} [options.speaker] 向模型描述「当前对话者是谁」的方式，见 {@link resolveSpeaker} / {@link resolvePrefix}
  * @param {boolean} [options.preprocessWilling] 是否接受优化提示词，是否生效取决于用户配置
+ * @param {boolean} [options.conversation=false] 是否带入会话上下文（历史多轮 messages）。
+ *   默认关闭：`ai profile test` 等管理调用不受污染；只有 `resolveReply` 的 AI 分支会显式开启
  * @param {import('./toolRegistry.js').NeonaicTAIToolDef[]|import('./toolRegistry.js').NeonaicTAIToolDef} [options.overrideAITool] 要叠加的 AI 工具，将临时覆写已有 AI 工具
  * @param {String} [options.overridePrompt] 存在此字符串将覆写 AI Profile 的提示词
  * @returns {Promise<string>|string} AI 回复文本
@@ -60,6 +63,7 @@ async function askAI(userMessage, options) {
     AIlist: ['*'],
     speaker: undefined,
     preprocessWilling: false,
+    conversation: false,
     overrideAITool: [],
     overridePrompt: undefined,
   }, rawOptions);
@@ -124,6 +128,13 @@ async function askAI(userMessage, options) {
   // 归一化消息：字符串 / 单个片段 / 片段数组都装成 NeonaicMessage（构造函数负责）
   const message = (userMessage instanceof NeonaicMessage) ? userMessage : new NeonaicMessage(userMessage);
 
+  // 会话上下文：仅在显式 opt-in（resolveReply 的 AI 分支）且全局开关打开时注入；
+  // 提示词优化等非对话轮次（speaker:null）不带历史。
+  const conversationScope = (conf.conversation === true && conf.speaker !== null)
+    ? neonaicConversationStore.scopeOf(ctx.executor)
+    : null;
+  const history = conversationScope ? neonaicConversationStore.getHistoryByScope(conversationScope) : [];
+
   // 尝试优化提示词。优化器只吃文本，因此媒体按 URL 渲染、base64 与本地地址降级成占位文本。
   /** @type {string|null} */
   let optimizedText = null;
@@ -151,7 +162,8 @@ async function askAI(userMessage, options) {
         neonaicAIMultimodal.buildUserContent(message, provider, optimizedText, speakerPrefix),
         conf.overrideAITool,
         conf.overridePrompt,
-        ctx
+        ctx,
+        { history, scope: conversationScope }
       );
     } catch (err) {
       const reason = err?.message || (err?.statusCode ?? parseString(err));
